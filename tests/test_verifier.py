@@ -257,4 +257,6 @@ def test_samples_health_and_placeholder_smoke():
     assert "GEMINI_API_KEY" not in health.text
     home = client.get("/")
     assert home.status_code == 200
-    assert "BriefReady API Ready — Frontend Pending" in home.text
+    assert "BriefReady — Zero-Assumption Project Brief Compiler" in home.text
+    assert "/styles.css" in home.text
+    assert "/app.js" in home.text

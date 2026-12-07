@@ -3,9 +3,255 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>BriefReady API Ready</title>
+    <title>BriefReady — Zero-Assumption Project Brief Compiler</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231E3A8A'/%3E%3Cpath d='M9 10h14M9 16h10M9 22h7' stroke='%23FFFFFF' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='22.5' cy='21.5' r='3.5' fill='%2310B981'/%3E%3C/svg%3E"
+    >
+    <link rel="stylesheet" href="/styles.css">
   </head>
   <body>
-    <main><h1>BriefReady API Ready — Frontend Pending</h1></main>
+    <header class="topbar">
+      <div class="container topbar-inner">
+        <div class="brand-group">
+          <div class="brand-mark" aria-hidden="true">BR</div>
+          <div class="brand-text">
+            <span class="brand-name">BriefReady</span>
+            <span class="brand-tag">Zero-Assumption Project Brief Compiler · NullAssume</span>
+          </div>
+        </div>
+        <div class="topbar-status">
+          <span id="compile-mode-pill" class="status-pill status-neutral hidden" title=""></span>
+          <span id="health-pill" class="health-pill" title="Backend API status">
+            <span class="health-dot" aria-hidden="true"></span>
+            <span id="health-text">Checking API…</span>
+          </span>
+        </div>
+      </div>
+    </header>
+
+    <main class="container main-content">
+      <!-- Input Composer -->
+      <section class="card composer-card" aria-labelledby="composer-heading">
+        <div class="composer-header">
+          <div>
+            <h1 id="composer-heading" class="composer-title">Paste a vague client request</h1>
+            <p class="micro-strip" aria-label="Workflow steps">
+              <span>1. Paste messy request</span>
+              <span class="micro-arrow" aria-hidden="true">→</span>
+              <span>2. Python verifies verbatim quotes &amp; flags gaps</span>
+              <span class="micro-arrow" aria-hidden="true">→</span>
+              <span>3. Edit brief &amp; copy client questions</span>
+            </p>
+          </div>
+          <button
+            type="button"
+            id="clear-draft-btn"
+            class="btn btn-ghost btn-sm hidden"
+            title="Wipe saved browser draft and reset workspace"
+          >
+            Clear Saved Draft
+          </button>
+        </div>
+
+        <div class="privacy-bar" role="note">
+          <strong>Privacy notice:</strong> Do not paste confidential client data or NDAs. Free-tier Gemini API requests may be reviewed to improve Google services; check Offline Fallback below to run locally without calling Gemini.
+        </div>
+
+        <div class="samples-row">
+          <span class="samples-label">Try a sample:</span>
+          <div id="samples-container" class="samples-chips" role="group" aria-label="Sample client requests">
+            <span class="samples-loading">Loading samples…</span>
+          </div>
+        </div>
+
+        <div class="textarea-wrap">
+          <label for="raw-text-input" class="sr-only">Client request text</label>
+          <textarea
+            id="raw-text-input"
+            class="composer-textarea"
+            rows="5"
+            placeholder="Paste an email, WhatsApp message, or discovery call note from your client (10–10,000 characters)…"
+          ></textarea>
+          <div class="textarea-meta">
+            <span id="char-counter" class="char-counter mono">0 / 10,000 chars</span>
+          </div>
+        </div>
+
+        <div id="error-banner" class="error-banner hidden" role="alert"></div>
+
+        <div class="composer-actions">
+          <div class="actions-left">
+            <button type="button" id="compile-btn" class="btn btn-primary">
+              <span class="btn-spinner hidden" id="compile-spinner" aria-hidden="true"></span>
+              <span id="compile-btn-label">Compile Brief</span>
+            </button>
+            <button type="button" id="clear-input-btn" class="btn btn-secondary">Clear</button>
+          </div>
+          <label class="fallback-toggle" for="force-fallback-checkbox">
+            <input type="checkbox" id="force-fallback-checkbox">
+            <span>Test Offline Fallback (No API)</span>
+          </label>
+        </div>
+      </section>
+
+      <!-- Split-Screen Review Workspace -->
+      <section id="workspace" class="workspace hidden" aria-label="Compiled brief review workspace">
+        <!-- Left Pane: Source Evidence & Verification Gate -->
+        <aside class="workspace-left" aria-label="Source evidence and verification telemetry">
+          <div class="sticky-left-stack">
+            <article class="card source-card">
+              <div class="card-header">
+                <h2 class="card-title">Original Client Request (Verbatim Source)</h2>
+              </div>
+              <div id="source-text-view" class="source-text-view" tabindex="0"></div>
+              <div class="source-legend" aria-label="Highlight legend">
+                <span class="legend-item">
+                  <span class="legend-swatch swatch-confirmed" aria-hidden="true"></span>
+                  Confirmed Quote
+                </span>
+                <span class="legend-item">
+                  <span class="legend-swatch swatch-unclear" aria-hidden="true"></span>
+                  Unclear Wording
+                </span>
+                <span class="legend-hint">Click or hover a highlight to locate item</span>
+              </div>
+            </article>
+
+            <article class="card telemetry-card">
+              <div class="card-header">
+                <h2 class="card-title">Deterministic Verification Gate Telemetry</h2>
+                <span id="total-candidates-badge" class="mono-badge"></span>
+              </div>
+              <div id="telemetry-grid" class="telemetry-grid"></div>
+              <details id="verification-audit-drawer" class="audit-drawer">
+                <summary class="audit-summary">
+                  <span>Python Gate Audit Log</span>
+                  <span id="audit-count-badge" class="mono-badge">0 notes</span>
+                </summary>
+                <div id="audit-log-list" class="audit-log-list"></div>
+              </details>
+            </article>
+          </div>
+        </aside>
+
+        <!-- Right Pane: Actionable Review, Editable Brief & Client Questions -->
+        <div class="workspace-right">
+          <div class="workspace-toolbar card">
+            <div class="filter-pills" role="tablist" aria-label="Workspace section filter">
+              <button type="button" class="filter-pill is-active" data-view="all" role="tab" aria-selected="true">
+                All Sections
+              </button>
+              <button type="button" class="filter-pill" data-view="triage" role="tab" aria-selected="false">
+                Triage
+              </button>
+              <button type="button" class="filter-pill" data-view="brief" role="tab" aria-selected="false">
+                Brief &amp; Checklist
+              </button>
+              <button type="button" class="filter-pill" data-view="questions" role="tab" aria-selected="false">
+                Client Questions
+              </button>
+            </div>
+            <div class="toolbar-copy-actions">
+              <button type="button" id="copy-brief-btn" class="btn btn-secondary btn-sm">
+                Copy Full Brief (MD)
+              </button>
+              <button type="button" id="copy-questions-top-btn" class="btn btn-primary btn-sm">
+                Copy Client Questions
+              </button>
+            </div>
+          </div>
+
+          <!-- Section A: Requirement Triage -->
+          <section id="section-triage" class="workspace-section" aria-labelledby="triage-heading">
+            <div class="section-heading-row">
+              <h2 id="triage-heading" class="section-title">Requirement Triage</h2>
+              <span class="section-subtitle">Click or hover an item to highlight verbatim evidence</span>
+            </div>
+
+            <div class="triage-groups">
+              <div class="card triage-group-card">
+                <div class="triage-group-header">
+                  <span class="badge badge-confirmed">Confirmed (Client Verified)</span>
+                  <span id="count-confirmed" class="group-count mono">0</span>
+                </div>
+                <div id="list-confirmed" class="triage-list"></div>
+              </div>
+
+              <div class="card triage-group-card">
+                <div class="triage-group-header">
+                  <span class="badge badge-unclear">Unclear (Vague / Needs Clarification)</span>
+                  <span id="count-unclear" class="group-count mono">0</span>
+                </div>
+                <div id="list-unclear" class="triage-list"></div>
+              </div>
+
+              <div class="card triage-group-card">
+                <div class="triage-group-header">
+                  <span class="badge badge-missing">Missing (Unstated Critical Decisions)</span>
+                  <span id="count-missing" class="group-count mono">0</span>
+                </div>
+                <div id="list-missing" class="triage-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- Section B: Editable Draft Brief & Deliverables Checklist -->
+          <section id="section-brief" class="workspace-section" aria-labelledby="brief-heading">
+            <div class="section-heading-row">
+              <div>
+                <h2 id="brief-heading" class="section-title">Editable Draft Brief &amp; Deliverables</h2>
+                <span id="autosave-indicator" class="autosave-indicator">Draft auto-saved locally</span>
+              </div>
+              <button type="button" id="reset-edits-btn" class="btn btn-ghost btn-sm">
+                Reset Edits
+              </button>
+            </div>
+
+            <div class="card brief-card">
+              <div id="brief-fields-list" class="brief-fields-list"></div>
+            </div>
+
+            <div class="card checklist-card">
+              <div class="card-header">
+                <h3 class="card-title">Deliverables Checklist</h3>
+                <span id="checklist-count" class="mono-badge">0 items</span>
+              </div>
+              <div id="checklist-items" class="checklist-items"></div>
+              <form id="add-deliverable-form" class="add-deliverable-form">
+                <label for="new-deliverable-input" class="sr-only">New custom deliverable</label>
+                <input
+                  type="text"
+                  id="new-deliverable-input"
+                  class="text-input"
+                  placeholder="Add a custom deliverable or scope item…"
+                >
+                <button type="submit" class="btn btn-secondary btn-sm">+ Add Deliverable</button>
+              </form>
+            </div>
+          </section>
+
+          <!-- Section C: Prioritized Client Questions -->
+          <section id="section-questions" class="workspace-section" aria-labelledby="questions-heading">
+            <div class="section-heading-row">
+              <div>
+                <h2 id="questions-heading" class="section-title">Prioritized Client Questions</h2>
+                <span class="section-subtitle">Edit questions or uncheck items before copying</span>
+              </div>
+              <button type="button" id="copy-questions-section-btn" class="btn btn-primary btn-sm">
+                Copy Selected Questions for Client
+              </button>
+            </div>
+
+            <div class="card questions-card">
+              <div id="questions-list" class="questions-list"></div>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+
+    <script src="/app.js" defer></script>
   </body>
 </html>
