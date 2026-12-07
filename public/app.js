@@ -369,6 +369,7 @@
       els.compileModePill.className = "status-pill status-neutral hidden";
       els.compileModePill.textContent = "";
       els.compileModePill.removeAttribute("title");
+      els.healthPill.classList.remove("hidden");
       return;
     }
 
@@ -377,10 +378,12 @@
       els.compileModePill.className = "status-pill status-gemini";
       els.compileModePill.textContent = `Gemini Verified · ${resp.model_used || "Gemini"}`;
       els.compileModePill.title = "Gemini extraction verified by Python deterministic gate";
+      els.healthPill.classList.remove("hidden");
     } else {
       els.compileModePill.className = "status-pill status-fallback";
       els.compileModePill.textContent = "Offline Rule Fallback";
       els.compileModePill.title = resp.fallback_reason || "Deterministic local rule extraction";
+      els.healthPill.classList.add("hidden");
     }
   }
 
@@ -425,22 +428,18 @@
         state.forceFallback ||
         reason.toLowerCase().includes("explicitly requested");
 
-      const prefix = createEl(
-        "strong",
-        "",
-        isManual ? "Offline Fallback Mode selected: " : "API Fallback active: "
-      );
-      els.fallbackNoticeStrip.appendChild(prefix);
-      els.fallbackNoticeStrip.appendChild(
-        document.createTextNode(
-          isManual
-            ? `${reason} — running locally via Python rules without calling Gemini.`
-            : `${reason} — safely fell back to local Python rules.`
-        )
-      );
+      const prefixText = isManual ? "Offline Fallback Mode: " : "API Fallback: ";
+      const bodyText = isManual
+        ? `${reason} — running locally via Python rules without calling Gemini.`
+        : `${reason}`;
+
+      els.fallbackNoticeStrip.appendChild(createEl("strong", "", prefixText));
+      els.fallbackNoticeStrip.appendChild(document.createTextNode(bodyText));
+      els.fallbackNoticeStrip.title = `${prefixText}${bodyText}`;
       els.fallbackNoticeStrip.classList.remove("hidden");
     } else {
       clearChildren(els.fallbackNoticeStrip);
+      els.fallbackNoticeStrip.removeAttribute("title");
       els.fallbackNoticeStrip.classList.add("hidden");
     }
   }
@@ -524,19 +523,20 @@
     els.totalCandidatesBadge.textContent = `${stats.total_candidates ?? 0} candidates`;
 
     const metrics = [
-      { label: "Confirmed", value: stats.confirmed_count ?? 0 },
-      { label: "Unclear", value: stats.unclear_count ?? 0 },
-      { label: "Missing", value: stats.missing_count ?? 0 },
-      { label: "Quotes Verified", value: stats.quotes_verified ?? 0 },
-      { label: "Downgraded/Rejected", value: stats.quotes_rejected_or_downgraded ?? 0 },
-      { label: "Vague Terms Caught", value: stats.vague_terms_downgraded ?? 0 },
-      { label: "Claim-Scope Flags", value: stats.claim_scope_flagged ?? 0 },
-      { label: "Dependency Gaps Added", value: stats.dependency_gaps_added ?? 0 },
+      { label: "Confirmed", full: "Confirmed items", value: stats.confirmed_count ?? 0 },
+      { label: "Unclear", full: "Unclear items", value: stats.unclear_count ?? 0 },
+      { label: "Missing", full: "Missing items", value: stats.missing_count ?? 0 },
+      { label: "Quotes Verified", full: "Quotes verified", value: stats.quotes_verified ?? 0 },
+      { label: "Downgraded", full: "Quotes rejected or downgraded", value: stats.quotes_rejected_or_downgraded ?? 0 },
+      { label: "Vague Caught", full: "Vague terms downgraded", value: stats.vague_terms_downgraded ?? 0 },
+      { label: "Scope Flags", full: "Claim-scope flags", value: stats.claim_scope_flagged ?? 0 },
+      { label: "Gaps Added", full: "Dependency gaps added", value: stats.dependency_gaps_added ?? 0 },
     ];
 
     clearChildren(els.telemetryGrid);
     metrics.forEach((metric) => {
       const cell = createEl("div", "telemetry-cell");
+      cell.title = metric.full;
       cell.appendChild(createEl("span", "telemetry-value", String(metric.value)));
       cell.appendChild(createEl("span", "telemetry-label", metric.label));
       els.telemetryGrid.appendChild(cell);
@@ -590,7 +590,7 @@
     const top = createEl("div", "item-card-top");
     top.appendChild(createEl("span", "badge badge-category", item.category));
 
-    if (item.needs_human_review) {
+    if (item.status !== "Missing" && item.needs_human_review === true) {
       top.appendChild(createEl("span", "badge badge-review", "Review Scope Claim"));
     }
     card.appendChild(top);

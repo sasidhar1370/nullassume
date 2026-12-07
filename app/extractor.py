@@ -18,8 +18,9 @@ load_dotenv()
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_THINKING_LEVEL = "low"
-DEFAULT_TIMEOUT_SECONDS = 20.0
-MAX_REQUEST_SECONDS = 36.0
+DEFAULT_TIMEOUT_SECONDS = 18.0
+MIN_TIMEOUT_SECONDS = 15.0
+MAX_REQUEST_SECONDS = 38.0
 
 SYSTEM_INSTRUCTION = """You compile project briefs from client text. Extract across all five categories: deliverable, feature, constraint, date, and responsibility. Never invent unstated requirements, dates, or technical specifications. For every Confirmed or Unclear item, copy exact_quote as an exact contiguous verbatim substring from the input; do not use ellipses and do not paraphrase. Mark subjective or vague wording such as modern, simple, ASAP, and quickly as Unclear. Draft 5 to 7 short, polite, copy-ready client questions. Label every question Blocker or Clarifier. Only mark facts Confirmed when the client explicitly states them."""
 
@@ -40,7 +41,7 @@ def gemini_model_name() -> str:
 def _timeout_seconds() -> float:
     try:
         value = float(os.getenv("GEMINI_TIMEOUT_SECONDS", str(DEFAULT_TIMEOUT_SECONDS)))
-        return value if value > 0 else DEFAULT_TIMEOUT_SECONDS
+        return max(MIN_TIMEOUT_SECONDS, value) if value > 0 else DEFAULT_TIMEOUT_SECONDS
     except (TypeError, ValueError):
         return DEFAULT_TIMEOUT_SECONDS
 

@@ -107,6 +107,25 @@ def test_partial_conditional_details_do_not_close_the_full_dependency():
     assert any(item.status == "Missing" and item.title == "Portal roles, permissions, and data management" for item in portal.items)
     launch = run("We will provide hosting for launch.")
     assert any(item.status == "Missing" and item.title == "Definition of done and launch handoff" for item in launch.items)
+    assert all(not item.needs_human_review for item in launch.items if item.status == "Missing")
+
+
+@pytest.mark.parametrize("phrase,category", [("online ordering", "feature"), ("menu page", "deliverable")])
+def test_offline_fallback_extracts_explicit_phrases(phrase, category):
+    raw = f"Please include {phrase} in the project."
+    response = analyze_with_fallback(raw)
+    item = next(item for item in response.items if item.exact_quote and item.exact_quote.lower() == phrase)
+    assert item.status == "Confirmed" and item.category == category
+    assert raw[item.span_start:item.span_end] == phrase
+
+
+def test_vague_wording_uses_natural_questions():
+    response = analyze_with_fallback("We need a modern website quickly, and it should be affordable.")
+    questions = [question.question for question in response.client_questions]
+    assert any("visual style" in q.lower() for q in questions)
+    assert any("target launch date" in q.lower() for q in questions)
+    assert any("budget range" in q.lower() for q in questions)
+    assert not any("could you clarify unclear wording" in q.lower() for q in questions)
 
 
 @pytest.mark.parametrize("date", ["Dec 20", "15 January", "2026-12-20"])
@@ -314,7 +333,7 @@ def test_gemini_hang_times_out_and_returns_http_200_fallback(monkeypatch):
     fake_google = types.ModuleType("google")
     fake_google.genai = types.SimpleNamespace(Client=FakeClient)
     monkeypatch.setattr(extractor, "get_api_keys", lambda: ["fake-key"])
-    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "0.1")
+    monkeypatch.setattr(extractor, "_timeout_seconds", lambda: 0.1)
     monkeypatch.setitem(sys.modules, "google", fake_google)
     try:
         response = client.post("/api/analyze", json={"raw_text": "Build a website for the studio."})

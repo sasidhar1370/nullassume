@@ -172,10 +172,21 @@ def _candidate_questions(supplied: list[ClientQuestion], items: list[ExtractedIt
                 question=rule["question"], reason=rule["reason"], related_item_id=item.id,
             ))
         else:
+            title = item.title.lower()
+            if "unclear wording" in title:
+                term = title.split(":", 1)[-1].strip()
+                if term in {"asap", "quickly", "soon", "next month", "fast", "urgent"}:
+                    question = "What specific target launch date or milestone deadline are you aiming for?"
+                elif term in {"affordable", "cheap", "budget-friendly", "reasonable"}:
+                    question = "What budget range have you allocated for this project?"
+                else:
+                    question = "What visual style, layout, or 2–3 reference websites do you have in mind?"
+            else:
+                question = f"Could you clarify {title}?"
             questions.append(ClientQuestion(
                 id=f"question-{len(questions) + 1}",
                 priority="Blocker" if item.status == "Missing" else "Clarifier",
-                question=f"Could you clarify {item.title.lower()}?", reason=item.summary,
+                question=question, reason=item.summary,
                 related_item_id=item.id,
             ))
 
@@ -308,7 +319,7 @@ def verify_candidates(
         gap = ExtractedItem(
             id=f"item-{len(verified) + 1}", category=rule["category"], title=rule["title"],
             summary=rule["summary"], status="Missing", exact_quote=None,
-            verification_notes=[f"Dependency Rule: {rule['key']}"], needs_human_review=True,
+            verification_notes=[f"Dependency Rule: {rule['key']}"], needs_human_review=False,
             provenance="To be confirmed",
         )
         verified.append(gap)

@@ -18,6 +18,8 @@ _BUDGET = re.compile(
     r"(?:₹\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|Rs\.?\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|INR\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|\$\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?)",
     re.I,
 )
+_DELIVERABLE_PHRASES = ("website", "web app", "landing page", "event registration site", "bakery website", "portfolio site", "menu page")
+_FEATURE_PHRASES = ("online ordering", "admin dashboard", "user login", "contact form", "booking system", "payment integration")
 
 
 def _item(category: str, title: str, summary: str, status: str, quote: str, start: int, end: int) -> ExtractedItem:
@@ -48,6 +50,21 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
             f'The source uses "{quote}" without measurable criteria.',
             "Unclear", quote, start, end,
         ))
+
+    phrase_candidates = []
+    for category, phrases in (("deliverable", _DELIVERABLE_PHRASES), ("feature", _FEATURE_PHRASES)):
+        for phrase in phrases:
+            pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)", re.I)
+            phrase_candidates.extend((m.start(), m.end(), category, m.group(0)) for m in pattern.finditer(raw_text))
+    phrase_candidates.sort(key=lambda row: (row[0], -(row[1] - row[0])))
+    accepted_spans = []
+    for start, end, category, quote in phrase_candidates:
+        if any(start < old_end and old_start < end for old_start, old_end in accepted_spans):
+            continue
+        accepted_spans.append((start, end))
+        title = quote[:1].upper() + quote[1:]
+        candidates.append(_item(category, title, f"The brief explicitly includes {quote}.",
+                                "Confirmed", quote, start, end))
 
     for match in _PAGE_COUNT.finditer(raw_text):
         quote = match.group(0)
