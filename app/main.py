@@ -1,0 +1,38 @@
+"""FastAPI application for BriefReady's verified project brief compiler."""
+
+import os
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
+
+from app.extractor import analyze, gemini_configured, gemini_model_name
+from app.samples import SAMPLES
+from app.schemas import AnalyzeRequest, AnalyzeResponse
+
+app = FastAPI(title="BriefReady API", version="1.0.0")
+
+
+@app.get("/api/health")
+def health() -> dict[str, object]:
+    return {
+        "status": "ok",
+        "model": gemini_model_name(),
+        "gemini_configured": gemini_configured(),
+        "version": "1.0.0",
+    }
+
+
+@app.get("/api/samples")
+def get_samples() -> list[dict[str, str]]:
+    return SAMPLES
+
+
+@app.post("/api/analyze", response_model=AnalyzeResponse)
+def analyze_brief(request: AnalyzeRequest) -> AnalyzeResponse:
+    return analyze(request.raw_text, force_fallback=request.force_fallback)
+
+
+# Keep this after all API routes, and omit it from Vercel function deployments.
+if not os.getenv("VERCEL") and Path("public").is_dir():
+    app.mount("/", StaticFiles(directory="public", html=True), name="public")

@@ -1,0 +1,308 @@
+"""Pure deterministic quote verification, dependency checks, and brief compilation."""
+
+from __future__ import annotations
+
+import re
+from typing import Literal
+
+from app.rules import CLAIM_SCOPE_TERMS, DEPENDENCY_RULES, VAGUE_TERMS
+from app.schemas import AnalyzeResponse, BriefField, ClientQuestion, ChecklistItem, ExtractedItem, VerificationStats
+
+Mode = Literal["gemini_verified", "rule_fallback"]
+
+
+def verify_span(raw_text: str, exact_quote: str | None) -> tuple[int | None, int | None, str | None]:
+    """Return the exact source span for a contiguous quote, or three Nones.
+
+    A quote is never repaired, trimmed, or approximated. Case-insensitive matches
+    return the original source casing so ``raw_text[start:end]`` is always exact.
+    """
+    if exact_quote is None or not exact_quote.strip() or len(exact_quote) < 2:
+        return None, None, None
+    if "..." in exact_quote or "…" in exact_quote:
+        return None, None, None
+    start = raw_text.find(exact_quote)
+    if start < 0:
+        start = raw_text.lower().find(exact_quote.lower())
+    if start < 0:
+        return None, None, None
+    end = start + len(exact_quote)
+    if end > len(raw_text):
+        return None, None, None
+    matched = raw_text[start:end]
+    # Unicode lowercasing can change length; reject any unsafe offset rather than
+    # returning a span that does not describe the source substring.
+    if matched.lower() != exact_quote.lower():
+        return None, None, None
+    return start, end, matched
+
+
+def find_vague_terms(text: str) -> list[str]:
+    """Return deduplicated canonical vague-term labels found in ``text``."""
+    return [label for label, pattern in VAGUE_TERMS if pattern.search(text)]
+
+
+def find_unquoted_scope_terms(summary: str, title: str, exact_quote: str | None) -> list[str]:
+    """Find technical scope claims in title/summary absent from the verified quote."""
+    claim_text = f"{title} {summary}"
+    quote_text = exact_quote or ""
+    return [label for label, pattern in CLAIM_SCOPE_TERMS
+            if pattern.search(claim_text) and not pattern.search(quote_text)]
+
+
+def _normal(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
+
+
+def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedItem]) -> bool:
+    # Verified quotes are useful for decisions that are absent from the raw text
+    # only when coming from a trusted structured source; summaries are excluded
+    # because the claim-scope guard may have found overreach in them.
+    evidence = " ".join(item.exact_quote or "" for item in confirmed_items)
+    if rule.get("trigger") and not rule["trigger"].search(raw_text):
+        return True
+    requirements = rule.get("required")
+    if requirements:
+        return all(pattern.search(raw_text) or pattern.search(evidence) for pattern in requirements)
+    if rule.get("explicit"):
+        return bool(rule["explicit"].search(raw_text) or rule["explicit"].search(evidence))
+    if rule.get("covers"):
+        return bool(rule["covers"].search(raw_text) or rule["covers"].search(evidence))
+    return False
+
+
+def _already_represented(rule: dict, items: list[ExtractedItem]) -> bool:
+    key = rule["key"].replace("_", " ")
+    normalized_title = _normal(rule["title"])
+    topic_terms = {
+        "scope_pages": ("page", "screen", "deliverable"),
+        "content_ownership": ("content", "copy", "asset", "logo"),
+        "concrete_deadline": ("deadline", "launch date", "milestone"),
+        "definition_of_done": ("definition of done", "acceptance", "hosting", "handoff"),
+        "commerce_flow": ("payment gateway", "fulfillment", "inventory", "order"),
+        "portal_roles": ("permission", "role", "data export", "signup management"),
+        "existing_site_access": ("codebase", "migration", "existing domain"),
+    }.get(rule["key"], ())
+    for item in items:
+        if item.status != "Missing":
+            continue
+        if f"Dependency Rule: {rule['key']}" in item.verification_notes:
+            return True
+        text = _normal(f"{item.title} {item.summary}")
+        if key in text or normalized_title in text or any(term in text for term in topic_terms):
+            return True
+    return False
+
+
+def _brief_sections(items: list[ExtractedItem]) -> list[BriefField]:
+    confirmed = [i for i in items if i.status == "Confirmed" and i.exact_quote is not None]
+    groups = (
+        ("overview", "Project Overview", confirmed),
+        ("deliverables", "Confirmed Deliverables & Pages", [i for i in confirmed if i.category == "deliverable"]),
+        ("features", "Confirmed Features", [i for i in confirmed if i.category == "feature"]),
+        ("timeline", "Timeline & Deadlines", [i for i in confirmed if i.category == "date"]),
+        ("constraints", "Constraints & Budget", [i for i in confirmed if i.category == "constraint"]),
+        ("responsibilities", "Content & Responsibilities", [i for i in confirmed if i.category == "responsibility"]),
+        ("definition_of_done", "Definition of Done / Launch", [
+            i for i in confirmed if i.category in ("responsibility", "constraint")
+            and re.search(r"\b(done|acceptance|hosting|host|domain|handoff|hand-off|launch)\b",
+                          f"{i.title} {i.summary} {i.exact_quote or ''}", re.I)
+        ]),
+    )
+    result = []
+    for key, label, evidence in groups:
+        if evidence:
+            result.append(BriefField(
+                key=key, label=label,
+                value="; ".join(f"{item.title}: {item.summary}" for item in evidence),
+                provenance="Client Confirmed", source_item_ids=[item.id for item in evidence],
+            ))
+        else:
+            result.append(BriefField(
+                key=key, label=label, value="To be confirmed",
+                provenance="To be confirmed", source_item_ids=[],
+            ))
+    return result
+
+
+def _checklist(items: list[ExtractedItem], gaps: list[ExtractedItem]) -> list[ChecklistItem]:
+    rows: list[ChecklistItem] = []
+    for item in items:
+        if item.status == "Confirmed" and item.category in ("deliverable", "feature") and item.exact_quote:
+            rows.append(ChecklistItem(
+                id=f"check-{len(rows) + 1}", text=f"{item.title}: {item.summary}",
+                status="Confirmed", provenance="Client Confirmed", exact_quote=item.exact_quote,
+                source_item_id=item.id,
+            ))
+    for gap in gaps:
+        if any(f"Dependency Rule: {key}" in gap.verification_notes for key in ("scope_pages", "content_ownership")):
+            rows.append(ChecklistItem(
+                id=f"check-{len(rows) + 1}", text=gap.title,
+                status="To be confirmed", provenance="To be confirmed",
+                exact_quote=None, source_item_id=gap.id,
+            ))
+    return rows
+
+
+def _candidate_questions(supplied: list[ClientQuestion], items: list[ExtractedItem]) -> list[ClientQuestion]:
+    questions = list(supplied)
+    for item in items:
+        if item.status not in ("Missing", "Unclear"):
+            continue
+        rule = next((r for r in DEPENDENCY_RULES if f"Dependency Rule: {r['key']}" in item.verification_notes), None)
+        if rule:
+            questions.append(ClientQuestion(
+                id=f"question-{len(questions) + 1}", priority=rule["priority"],
+                question=rule["question"], reason=rule["reason"], related_item_id=item.id,
+            ))
+        else:
+            questions.append(ClientQuestion(
+                id=f"question-{len(questions) + 1}",
+                priority="Blocker" if item.status == "Missing" else "Clarifier",
+                question=f"Could you clarify {item.title.lower()}?", reason=item.summary,
+                related_item_id=item.id,
+            ))
+
+    # Deduplicate normalized questions and retain the higher priority when needed.
+    unique: dict[str, ClientQuestion] = {}
+    for question in questions:
+        key = _normal(question.question)
+        previous = unique.get(key)
+        if previous is None or (question.priority == "Blocker" and previous.priority == "Clarifier"):
+            unique[key] = question
+    result = list(unique.values())
+    generic = (
+        ("Who is the primary audience for this project?", "Clarifier", "The brief does not identify the primary audience."),
+        ("Who will give final approval on the completed work?", "Clarifier", "Approval ownership has not been specified."),
+        ("What should be explicitly out of scope?", "Clarifier", "An agreed boundary helps prevent scope ambiguity."),
+        ("How will you measure whether the project is successful?", "Clarifier", "Success criteria have not been stated."),
+        ("Are there any required third-party services or integrations?", "Clarifier", "No integration requirements have been confirmed."),
+        ("Who should be contacted for day-to-day decisions?", "Clarifier", "A day-to-day contact has not been identified."),
+    )
+    present = {_normal(q.question) for q in result}
+    for index, (question, priority, reason) in enumerate(generic, 1):
+        if len(result) >= 5:
+            break
+        if _normal(question) not in present:
+            result.append(ClientQuestion(
+                id=f"question-g{index}", priority=priority,
+                question=question, reason=reason,
+            ))
+            present.add(_normal(question))
+    result.sort(key=lambda q: 0 if q.priority == "Blocker" else 1)  # stable within priority
+    return [q.model_copy(update={"id": f"question-{i}"}) for i, q in enumerate(result[:7], 1)]
+
+
+def verify_candidates(
+    raw_text: str,
+    candidates: list[ExtractedItem],
+    candidate_questions: list[ClientQuestion],
+    mode: Mode,
+    model_used: str | None = None,
+    fallback_reason: str | None = None,
+) -> AnalyzeResponse:
+    """Apply quote gates and deterministic rules, then compile a safe brief.
+
+    No output claim reaches a brief section or confirmed checklist row without a
+    verified contiguous quote in the original input.
+    """
+    items: list[ExtractedItem] = []
+    old_to_new: dict[str, str] = {}
+    for index, candidate in enumerate(candidates, 1):
+        new_id = f"item-{index}"
+        old_to_new.setdefault(candidate.id, new_id)
+        items.append(candidate.model_copy(deep=True, update={"id": new_id, "span_start": None, "span_end": None}))
+    questions = [q.model_copy(deep=True, update={"related_item_id": old_to_new.get(q.related_item_id, q.related_item_id)})
+                 for q in candidate_questions]
+
+    quotes_verified = quotes_rejected = vague_downgraded = claim_scope_flagged = 0
+    verified: list[ExtractedItem] = []
+    for item in items:
+        if item.status == "Confirmed":
+            start, end, quote = verify_span(raw_text, item.exact_quote)
+            if quote is None:
+                item = item.model_copy(update={
+                    "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
+                    "exact_quote": None, "span_start": None, "span_end": None,
+                    "verification_notes": [*item.verification_notes,
+                        "Quote Gate: verbatim contiguous quote not found in source text; downgraded from Confirmed to Unclear."],
+                })
+                quotes_rejected += 1
+            else:
+                item = item.model_copy(update={
+                    "exact_quote": quote, "span_start": start, "span_end": end,
+                    "provenance": "Client Confirmed",
+                })
+                quotes_verified += 1
+        elif item.status == "Unclear":
+            if item.exact_quote is not None:
+                start, end, quote = verify_span(raw_text, item.exact_quote)
+                if quote is not None:
+                    item = item.model_copy(update={"exact_quote": quote, "span_start": start, "span_end": end})
+                    quotes_verified += 1
+                else:
+                    item = item.model_copy(update={
+                        "exact_quote": None, "span_start": None, "span_end": None,
+                        "verification_notes": [*item.verification_notes,
+                            "Quote Gate: supplied quote was not a verbatim contiguous source substring; quote cleared."],
+                    })
+                    quotes_rejected += 1
+            item = item.model_copy(update={"provenance": "To be confirmed"})
+        else:
+            item = item.model_copy(update={
+                "exact_quote": None, "span_start": None, "span_end": None,
+                "provenance": "To be confirmed",
+            })
+
+        if item.status == "Confirmed" and item.exact_quote:
+            vague = list(dict.fromkeys(find_vague_terms(item.exact_quote) + find_vague_terms(item.summary)))
+            if vague:
+                item = item.model_copy(update={
+                    "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
+                    "verification_notes": [*item.verification_notes,
+                        f"Vagueness Override: flagged ambiguous term(s): {', '.join(vague)}"],
+                })
+                vague_downgraded += 1
+        if item.status == "Confirmed" and item.exact_quote:
+            unquoted = find_unquoted_scope_terms(item.summary, item.title, item.exact_quote)
+            if unquoted:
+                item = item.model_copy(update={
+                    "needs_human_review": True,
+                    "verification_notes": [*item.verification_notes,
+                        f"Claim-Scope Guard: summary introduces unquoted scope term(s) ({', '.join(unquoted)}); verify client intent."],
+                })
+                claim_scope_flagged += 1
+        verified.append(item)
+
+    confirmed = [item for item in verified if item.status == "Confirmed"]
+    gaps: list[ExtractedItem] = []
+    for rule in DEPENDENCY_RULES:
+        if _rule_is_settled(rule, raw_text, confirmed) or _already_represented(rule, verified):
+            continue
+        gap = ExtractedItem(
+            id=f"item-{len(verified) + 1}", category=rule["category"], title=rule["title"],
+            summary=rule["summary"], status="Missing", exact_quote=None,
+            verification_notes=[f"Dependency Rule: {rule['key']}"], needs_human_review=True,
+            provenance="To be confirmed",
+        )
+        verified.append(gap)
+        gaps.append(gap)
+
+    compiled_questions = _candidate_questions(questions, verified)
+    stats = VerificationStats(
+        total_candidates=len(verified),
+        confirmed_count=sum(i.status == "Confirmed" for i in verified),
+        unclear_count=sum(i.status == "Unclear" for i in verified),
+        missing_count=sum(i.status == "Missing" for i in verified),
+        quotes_verified=quotes_verified,
+        quotes_rejected_or_downgraded=quotes_rejected,
+        vague_terms_downgraded=vague_downgraded,
+        claim_scope_flagged=claim_scope_flagged,
+        dependency_gaps_added=len(gaps),
+    )
+    return AnalyzeResponse(
+        mode=mode, model_used=model_used, fallback_reason=fallback_reason,
+        original_text=raw_text, items=verified, brief_sections=_brief_sections(verified),
+        deliverables_checklist=_checklist(verified, gaps), client_questions=compiled_questions,
+        verification_stats=stats,
+    )

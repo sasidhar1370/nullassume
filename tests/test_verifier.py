@@ -1,0 +1,260 @@
+from __future__ import annotations
+
+import sys
+import types
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app import extractor
+from app.fallback import analyze_with_fallback
+from app.main import app
+from app.schemas import ClientQuestion, ExtractedItem
+from app.verifier import find_unquoted_scope_terms, verify_candidates, verify_span
+
+client = TestClient(app)
+
+
+def make_item(
+    *, quote="Build a website", status="Confirmed", category="deliverable",
+    title="Website", summary="Build a website", item_id="source-id",
+):
+    return ExtractedItem(
+        id=item_id, category=category, title=title, summary=summary,
+        status=status, exact_quote=quote, provenance="Client Confirmed",
+    )
+
+
+def run(raw_text, items=None, questions=None):
+    return verify_candidates(raw_text, items or [], questions or [], mode="gemini_verified", model_used="test-model")
+
+
+def test_fabricated_confirmed_quote_is_downgraded():
+    response = run("We need a website for our studio.", [make_item(quote="Build a full e-commerce platform")])
+    item = response.items[0]
+    assert item.status == "Unclear"
+    assert item.provenance == "To be confirmed"
+    assert item.exact_quote is None
+    assert item.needs_human_review is True
+    assert "Quote Gate:" in item.verification_notes[-1]
+
+
+def test_ellipsis_quote_is_rejected():
+    assert verify_span("website for a bakery", "website ... bakery") == (None, None, None)
+
+
+def test_valid_case_insensitive_quote_returns_exact_source_offsets():
+    raw_text = "  Build a WEBSITE today."
+    start, end, quote = verify_span(raw_text, "build a website")
+    assert (start, end) == (2, 17)
+    assert raw_text[start:end] == quote == "Build a WEBSITE"
+
+
+@pytest.mark.parametrize("vague", ["modern", "ASAP", "quickly", "simple"])
+def test_vague_terms_downgrade_confirmed(vague):
+    raw = f"We need a {vague} website now."
+    response = run(raw, [make_item(quote=vague, summary=f"A {vague} website", title="Website")])
+    verified = response.items[0]
+    assert verified.status == "Unclear"
+    assert verified.provenance == "To be confirmed"
+    assert any("Vagueness Override:" in note for note in verified.verification_notes)
+    assert response.verification_stats.vague_terms_downgraded == 1
+
+
+def test_claim_scope_guard_flags_unquoted_mobile_responsive():
+    response = run("Build a website", [make_item(summary="Build a website with mobile responsive layouts")])
+    assert response.items[0].needs_human_review is True
+    assert response.verification_stats.claim_scope_flagged == 1
+    assert "responsive" in response.items[0].verification_notes[-1]
+
+
+def test_claim_scope_guard_does_not_flag_terms_in_quote():
+    quote = "Build a mobile responsive website"
+    item = make_item(quote=quote, summary=quote)
+    response = run(quote, [item])
+    assert response.items[0].needs_human_review is False
+    assert response.verification_stats.claim_scope_flagged == 0
+    assert find_unquoted_scope_terms(item.summary, item.title, quote) == []
+
+
+def test_universal_dependency_rules_add_missing_decisions():
+    response = run("Please create a website for our team.")
+    gap_titles = {item.title for item in response.items if item.status == "Missing"}
+    assert "Exact deliverables and page or screen breakdown" in gap_titles
+    assert "Content and brand asset ownership" in gap_titles
+    assert "Concrete target date and milestones" in gap_titles
+    assert "Definition of done and launch handoff" in gap_titles
+    assert response.verification_stats.dependency_gaps_added >= 4
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("We need online ordering for our bakery website.", "Payment and order fulfillment flow"),
+        ("Build an admin registration portal for members.", "Portal roles, permissions, and data management"),
+    ],
+)
+def test_conditional_dependencies_trigger(raw, expected):
+    response = run(raw)
+    assert any(item.status == "Missing" and item.title == expected for item in response.items)
+
+
+def test_partial_conditional_details_do_not_close_the_full_dependency():
+    commerce = run("Online ordering will use Stripe.")
+    assert any(item.status == "Missing" and item.title == "Payment and order fulfillment flow" for item in commerce.items)
+    portal = run("Build an admin portal with an administrator role.")
+    assert any(item.status == "Missing" and item.title == "Portal roles, permissions, and data management" for item in portal.items)
+    launch = run("We will provide hosting for launch.")
+    assert any(item.status == "Missing" and item.title == "Definition of done and launch handoff" for item in launch.items)
+
+
+@pytest.mark.parametrize("date", ["Dec 20", "15 January", "2026-12-20"])
+def test_fallback_extracts_literal_dates_with_verbatim_offsets(date):
+    raw = f"Target date is {date} for the project."
+    response = analyze_with_fallback(raw, "test")
+    date_item = next(item for item in response.items if item.category == "date" and item.status == "Confirmed")
+    assert date_item.exact_quote == date
+    assert raw[date_item.span_start:date_item.span_end] == date
+
+
+def test_fallback_extracts_literal_currency_budget():
+    raw = "Project budget is INR 20,000 for the work."
+    response = analyze_with_fallback(raw, "test")
+    budget = next(item for item in response.items if item.title == "Explicit budget")
+    assert budget.exact_quote == "INR 20,000"
+    assert raw[budget.span_start:budget.span_end] == budget.exact_quote
+
+
+def test_brief_compiles_only_verified_confirmed_items():
+    raw = "We need a website. It has 5 pages."
+    confirmed = make_item(quote="5 pages", category="deliverable", title="Page count", summary="The project has five pages")
+    unclear = make_item(quote="website", category="feature", title="Visual style", summary="A modern website", status="Unclear", item_id="unclear")
+    fabricated = make_item(quote="unverified requirements", category="constraint", title="Hosting", summary="Uses cloud hosting", item_id="fabricated")
+    response = run(raw, [confirmed, unclear, fabricated])
+    deliverables = next(field for field in response.brief_sections if field.key == "deliverables")
+    features = next(field for field in response.brief_sections if field.key == "features")
+    constraints = next(field for field in response.brief_sections if field.key == "constraints")
+    assert deliverables.provenance == "Client Confirmed"
+    assert "Page count" in deliverables.value
+    assert features.value == "To be confirmed" and features.provenance == "To be confirmed"
+    assert constraints.value == "To be confirmed"
+
+
+def test_checklist_never_confirms_unclear_or_missing_items():
+    response = run("We need a website.", [
+        make_item(quote="website", status="Unclear", title="Unclear site"),
+        make_item(quote=None, status="Missing", title="Missing site", item_id="missing"),
+    ])
+    assert all("Unclear site" not in row.text and "Missing site" not in row.text for row in response.deliverables_checklist)
+    assert all(row.provenance == "Client Confirmed" for row in response.deliverables_checklist if row.status == "Confirmed")
+
+
+def test_questions_prioritize_blockers_and_obey_cap():
+    supplied = [ClientQuestion(
+        id=f"q{i}", priority="Clarifier", question=f"Clarifier {i}?", reason="More detail.",
+    ) for i in range(1, 8)]
+    supplied.append(ClientQuestion(id="qb", priority="Blocker", question="What is the launch date?", reason="Schedule."))
+    response = run("A project brief.", questions=supplied)
+    priorities = [q.priority for q in response.client_questions]
+    assert 5 <= len(priorities) <= 7
+    assert priorities == sorted(priorities, key={"Blocker": 0, "Clarifier": 1}.get)
+
+
+def test_force_fallback_and_gemini_exception_return_valid_fallback(monkeypatch):
+    raw_text = "We need 4 pages for the site and a modern design."
+    forced = client.post("/api/analyze", json={"raw_text": raw_text, "force_fallback": True})
+    assert forced.status_code == 200
+    forced_body = forced.json()
+    assert forced_body["mode"] == "rule_fallback"
+    assert 5 <= len(forced_body["client_questions"]) <= 7
+    assert any(item.get("span_start") is not None for item in forced_body["items"])
+    for item in forced_body["items"]:
+        if item["exact_quote"] is not None:
+            assert forced_body["original_text"][item["span_start"]:item["span_end"]] == item["exact_quote"]
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            raise RuntimeError("simulated provider outage")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = FakeInteractions()
+
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["fake-key"])
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    failed = client.post("/api/analyze", json={"raw_text": raw_text})
+    assert failed.status_code == 200
+    failed_body = failed.json()
+    assert failed_body["mode"] == "rule_fallback"
+    assert 5 <= len(failed_body["client_questions"]) <= 7
+    assert any(item.get("span_start") is not None for item in failed_body["items"])
+    for item in failed_body["items"]:
+        if item["exact_quote"] is not None:
+            assert failed_body["original_text"][item["span_start"]:item["span_end"]] == item["exact_quote"]
+
+
+def test_gemini_rate_limit_rotates_to_next_key(monkeypatch):
+    used_keys = []
+    payload = (
+        '{"items":[{"category":"deliverable","title":"Page count",'
+        '"summary":"The project has four pages","status":"Confirmed",'
+        '"exact_quote":"4 pages"}],"client_questions":[]}'
+    )
+
+    class RateLimitError(Exception):
+        code = 429
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            if self.key == "first-key":
+                raise RateLimitError("quota exceeded")
+            return types.SimpleNamespace(output_text=payload)
+
+        def __init__(self, key):
+            self.key = key
+
+    class FakeClient:
+        def __init__(self, *, api_key, **kwargs):
+            used_keys.append(api_key)
+            self.interactions = FakeInteractions(api_key)
+
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["first-key", "second-key"])
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    response = extractor.analyze_with_gemini("We need 4 pages for the website.")
+    assert used_keys == ["first-key", "second-key"]
+    assert response.mode == "gemini_verified"
+    page_count = next(item for item in response.items if item.title == "Page count")
+    assert response.original_text[page_count.span_start:page_count.span_end] == "4 pages"
+
+
+@pytest.mark.parametrize("raw", ["", "   ", "short", "x" * 10001])
+def test_input_validation_rejects_empty_short_and_oversized(raw):
+    response = client.post("/api/analyze", json={"raw_text": raw})
+    assert response.status_code == 422
+    assert "raw_text" in response.text
+
+
+def test_xss_payload_is_plain_text_and_preserved():
+    payload = '<script>alert("xss")</script>'
+    raw_text = f"Please review this text: {payload}"
+    response = client.post("/api/analyze", json={"raw_text": raw_text, "force_fallback": True})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["original_text"] == raw_text
+    assert payload in body["original_text"]
+    assert "<script>" not in response.headers.get("content-type", "")
+
+
+def test_samples_health_and_placeholder_smoke():
+    samples = client.get("/api/samples")
+    assert samples.status_code == 200 and len(samples.json()) == 3
+    health = client.get("/api/health")
+    assert health.status_code == 200
+    assert "GEMINI_API_KEY" not in health.text
+    home = client.get("/")
+    assert home.status_code == 200
+    assert "BriefReady API Ready — Frontend Pending" in home.text
