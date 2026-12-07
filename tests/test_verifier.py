@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import types
 
 import pytest
@@ -229,6 +230,45 @@ def test_gemini_rate_limit_rotates_to_next_key(monkeypatch):
     assert response.mode == "gemini_verified"
     page_count = next(item for item in response.items if item.title == "Page count")
     assert response.original_text[page_count.span_start:page_count.span_end] == "4 pages"
+
+
+def test_gemini_hang_times_out_and_returns_http_200_fallback(monkeypatch):
+    started = threading.Event()
+    release = threading.Event()
+
+    class HangingInteractions:
+        def create(self, **kwargs):
+            started.set()
+            release.wait(timeout=5)
+            raise RuntimeError("simulated stalled Gemini request")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = HangingInteractions()
+
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["fake-key"])
+    monkeypatch.setenv("GEMINI_TIMEOUT_SECONDS", "0.1")
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    try:
+        response = client.post("/api/analyze", json={"raw_text": "Build a website for the studio."})
+        assert started.is_set()
+        assert response.status_code == 200
+        body = response.json()
+        assert body["mode"] == "rule_fallback"
+        assert "TimeoutError" in body["fallback_reason"]
+        assert 5 <= len(body["client_questions"]) <= 7
+    finally:
+        release.set()
+
+
+def test_gemini_key_parsing_trims_and_ignores_empty_values(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEYS", " , key-one, , key-two ")
+    monkeypatch.setenv("GEMINI_API_KEY", "   ")
+    assert extractor.get_api_keys() == ["key-one", "key-two"]
+    monkeypatch.setenv("GEMINI_API_KEY", "  key-three  ")
+    assert extractor.get_api_keys() == ["key-one", "key-two", "key-three"]
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "short", "x" * 10001])
