@@ -144,7 +144,7 @@
           <!-- Left Column (Sticky): Source Evidence & Python Verification Gate Telemetry -->
           <aside class="workspace-left" aria-label="Source evidence and verification telemetry">
             <div class="sticky-left-stack">
-              <article class="card source-card">
+              <article class="card source-card sheen-surface">
                 <div class="card-header">
                   <div>
                     <span class="section-kicker">Evidence Anchor</span>
@@ -165,7 +165,7 @@
                 </div>
               </article>
 
-              <article class="card telemetry-card">
+              <article class="card telemetry-card sheen-surface">
                 <div class="card-header">
                   <div>
                     <span class="section-kicker">Python Gate</span>
@@ -189,6 +189,7 @@
           <div class="workspace-right">
             <div class="workspace-toolbar card">
               <div class="filter-pills" role="tablist" aria-label="Workspace section filter">
+                <span id="filter-pill-indicator" class="filter-pill-indicator" aria-hidden="true"></span>
                 <button type="button" class="filter-pill is-active" data-view="all" role="tab" aria-selected="true">
                   All
                 </button>
@@ -309,6 +310,8 @@
         </section>
       </div>
     </main>
+
+    <div id="toast-pill" class="toast-pill hidden" role="status" aria-live="polite"></div>
 
     <script src="/app.js" defer></script>
   </body>

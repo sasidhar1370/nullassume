@@ -41,6 +41,10 @@
   --clarifier-border: #CBD5E1;
 
   --shadow-card: 0 1px 2px rgba(20, 20, 19, 0.04);
+  --shadow-hover: 0 4px 12px rgba(20, 20, 19, 0.08);
+
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-detent: cubic-bezier(0.34, 1.45, 0.64, 1);
 
   --radius-sm: 6px;
   --radius-md: 8px;
@@ -434,13 +438,19 @@ body {
   font-weight: 500;
   color: var(--ink-primary);
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.18s var(--ease-spring), border-color 0.18s var(--ease-spring), color 0.18s var(--ease-spring), transform 0.18s var(--ease-spring), box-shadow 0.18s var(--ease-spring);
 }
 
 .sample-chip:hover {
   background-color: var(--accent-soft);
   border-color: var(--accent);
   color: var(--accent);
+  transform: translateY(-1px);
+  box-shadow: 0 2px 6px rgba(20, 20, 19, 0.06);
+}
+
+.sample-chip:active {
+  transform: scale(0.985);
 }
 
 .textarea-wrap {
@@ -527,7 +537,7 @@ body {
   cursor: pointer;
 }
 
-/* Buttons */
+/* Buttons with Tactile Spring Press Physics */
 .btn {
   appearance: none;
   display: inline-flex;
@@ -542,8 +552,23 @@ body {
   border-radius: var(--radius-md);
   border: 1px solid transparent;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition:
+    background-color 0.18s var(--ease-spring),
+    border-color 0.18s var(--ease-spring),
+    color 0.18s var(--ease-spring),
+    transform 0.18s var(--ease-spring),
+    box-shadow 0.18s var(--ease-spring);
   white-space: nowrap;
+}
+
+.btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(20, 20, 19, 0.08);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.985);
+  box-shadow: 0 1px 2px rgba(20, 20, 19, 0.05);
 }
 
 .btn:disabled {
@@ -617,6 +642,29 @@ body {
   background-color: var(--confirmed-bg);
   color: var(--confirmed-text);
   border-color: var(--confirmed-border);
+}
+
+.copy-check-svg {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.copy-check-path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  animation: drawCopyCheck 260ms var(--ease-spring) forwards;
+}
+
+@keyframes drawCopyCheck {
+  to {
+    stroke-dashoffset: 0;
+  }
 }
 
 .btn-spinner {
@@ -835,11 +883,41 @@ body {
   border-radius: 999px;
 }
 
+/* Cursor-Tracking Radial Surface Sheen */
+.sheen-surface {
+  position: relative;
+  overflow: hidden;
+}
+
+.sheen-surface::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(
+    240px circle at var(--mx, -999px) var(--my, -999px),
+    rgba(30, 58, 138, 0.05),
+    transparent 70%
+  );
+  opacity: 0;
+  transition: opacity 0.25s var(--ease-spring);
+  z-index: 0;
+}
+
+.sheen-surface:hover::before {
+  opacity: 1;
+}
+
+.sheen-surface > * {
+  position: relative;
+  z-index: 1;
+}
+
 .source-text-view mark {
   border-radius: 4px;
   padding: 1px 3px;
   cursor: pointer;
-  transition: box-shadow 0.15s ease;
+  transition: box-shadow 0.18s var(--ease-spring), filter 0.18s var(--ease-spring);
 }
 
 .source-text-view mark.hl-confirmed {
@@ -854,19 +932,35 @@ body {
   border-bottom: 2px solid #D97706;
 }
 
+.source-text-view mark.hl-sweep {
+  animation: markSweepIn 340ms var(--ease-spring) var(--mark-delay, 0ms) backwards;
+}
+
+@keyframes markSweepIn {
+  from {
+    opacity: 0.25;
+    box-shadow: inset 0 -2px 0 rgba(30, 58, 138, 0.3);
+  }
+  to {
+    opacity: 1;
+    box-shadow: inset 0 0 0 transparent;
+  }
+}
+
 .source-text-view mark.is-active {
   box-shadow: 0 0 0 2px var(--accent);
 }
 
-.source-text-view mark.is-pulsing {
-  animation: pulseMark 0.9s ease-out 2;
+.source-text-view mark.is-pulsing,
+.item-card.is-pulsing {
+  animation: evidencePulse 0.85s var(--ease-spring) 2;
 }
 
-@keyframes pulseMark {
+@keyframes evidencePulse {
   0% {
     box-shadow: 0 0 0 0 rgba(30, 58, 138, 0.55);
   }
-  70% {
+  65% {
     box-shadow: 0 0 0 6px rgba(30, 58, 138, 0);
   }
   100% {
@@ -1032,15 +1126,32 @@ body {
 }
 
 .filter-pills {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
 }
 
+.filter-pill-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: 999px;
+  background-color: var(--ink-primary);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 280ms var(--ease-spring),
+    width 280ms var(--ease-spring),
+    height 280ms var(--ease-spring);
+}
+
 .filter-pill {
+  position: relative;
+  z-index: 1;
   appearance: none;
-  background-color: var(--bg-inset);
+  background-color: transparent;
   border: 1px solid var(--border-hairline);
   border-radius: 999px;
   padding: 4px 11px;
@@ -1049,7 +1160,7 @@ body {
   font-weight: 600;
   color: var(--ink-secondary);
   cursor: pointer;
-  transition: all 0.15s ease;
+  transition: color 0.18s var(--ease-spring), border-color 0.18s var(--ease-spring), transform 0.16s var(--ease-spring);
 }
 
 .filter-pill:hover {
@@ -1057,9 +1168,12 @@ body {
   border-color: var(--border-strong);
 }
 
+.filter-pill:active {
+  transform: scale(0.985);
+}
+
 .filter-pill.is-active {
-  background-color: var(--ink-primary);
-  border-color: var(--ink-primary);
+  border-color: transparent;
   color: #FFFFFF;
 }
 
@@ -1226,7 +1340,11 @@ body {
   border-radius: var(--radius-md);
   padding: 10px 12px;
   background-color: var(--bg-inset);
-  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+  transition:
+    border-color 0.18s var(--ease-spring),
+    box-shadow 0.18s var(--ease-spring),
+    background-color 0.18s var(--ease-spring),
+    transform 0.18s var(--ease-spring);
   cursor: pointer;
 }
 
@@ -1242,11 +1360,21 @@ body {
   border-left-color: var(--missing-accent);
 }
 
-.item-card:hover,
+.item-card:hover {
+  border-color: var(--accent);
+  background-color: #FFFFFF;
+  transform: translateY(-1px);
+  box-shadow: var(--shadow-hover);
+}
+
+.item-card:active {
+  transform: scale(0.985);
+}
+
 .item-card.is-active {
   border-color: var(--accent);
   background-color: #FFFFFF;
-  box-shadow: 0 0 0 2px rgba(30, 58, 138, 0.12);
+  box-shadow: 0 0 0 2px rgba(30, 58, 138, 0.14);
 }
 
 .item-card-top {
@@ -1389,15 +1517,96 @@ body {
   border: 1px solid var(--border-hairline);
   border-radius: var(--radius-md);
   background-color: var(--bg-inset);
+  transition: opacity 0.22s var(--ease-spring), background-color 0.22s var(--ease-spring);
 }
 
-.checklist-checkbox {
-  width: 16px;
-  height: 16px;
-  margin-top: 6px;
-  accent-color: var(--accent);
-  cursor: pointer;
+.checklist-row.is-checked {
+  background-color: var(--bg-canvas);
+}
+
+.checklist-row.is-checked .checklist-text-input {
+  color: var(--ink-secondary);
+}
+
+/* Custom Animated SVG Stroke-Draw Checkbox */
+.check-control {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 5px;
   flex-shrink: 0;
+  cursor: pointer;
+}
+
+.check-control-input {
+  position: absolute;
+  opacity: 0;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.check-box {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid var(--border-strong);
+  background-color: #FFFFFF;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition:
+    background-color 0.18s var(--ease-spring),
+    border-color 0.18s var(--ease-spring),
+    transform 0.22s var(--ease-detent);
+}
+
+.check-control-input:focus-visible + .check-box {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.check-control-input:checked + .check-box {
+  background-color: var(--accent);
+  border-color: var(--accent);
+  animation: checkPop 260ms var(--ease-detent);
+}
+
+.check-svg {
+  width: 12px;
+  height: 12px;
+  color: #FFFFFF;
+}
+
+.check-path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 20;
+  stroke-dashoffset: 20;
+  transition: stroke-dashoffset 240ms var(--ease-spring);
+}
+
+.check-control-input:checked + .check-box .check-path {
+  stroke-dashoffset: 0;
+}
+
+@keyframes checkPop {
+  0% {
+    transform: scale(0.86);
+  }
+  60% {
+    transform: scale(1.1);
+  }
+  100% {
+    transform: scale(1);
+  }
 }
 
 .checklist-body {
@@ -1541,6 +1750,36 @@ body {
   color: var(--ink-secondary);
 }
 
+/* Bottom-Right Copy Toast Pill */
+.toast-pill {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 60;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 999px;
+  background-color: var(--ink-primary);
+  color: #FFFFFF;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(20, 20, 19, 0.18);
+  animation: toastIn 260ms var(--ease-spring);
+}
+
+@keyframes toastIn {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.96);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
 /* Mobile refinements (390px+) */
 @media (max-width: 640px) {
   .container {
@@ -1583,5 +1822,41 @@ body {
 
   .toolbar-copy-actions .btn {
     flex: 1;
+  }
+
+  .toast-pill {
+    right: 14px;
+    left: 14px;
+    bottom: 14px;
+    justify-content: center;
+  }
+}
+
+/* Honor Reduced Motion Preferences */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+
+  .btn:hover:not(:disabled),
+  .btn:active:not(:disabled),
+  .sample-chip:hover,
+  .sample-chip:active,
+  .filter-pill:active,
+  .item-card:hover,
+  .item-card:active {
+    transform: none !important;
+  }
+
+  .sheen-surface::before {
+    display: none;
   }
 }

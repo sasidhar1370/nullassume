@@ -49,6 +49,7 @@
     telemetryGrid: document.getElementById("telemetry-grid"),
     auditCountBadge: document.getElementById("audit-count-badge"),
     auditLogList: document.getElementById("audit-log-list"),
+    filterPillIndicator: document.getElementById("filter-pill-indicator"),
     filterPills: Array.from(document.querySelectorAll(".filter-pill")),
     copyBriefBtn: document.getElementById("copy-brief-btn"),
     copyQuestionsTopBtn: document.getElementById("copy-questions-top-btn"),
@@ -70,9 +71,117 @@
     newDeliverableInput: document.getElementById("new-deliverable-input"),
     copyQuestionsSectionBtn: document.getElementById("copy-questions-section-btn"),
     questionsList: document.getElementById("questions-list"),
+    toastPill: document.getElementById("toast-pill"),
   };
 
-  // ---------- Safe Utilities ----------
+  // ---------- Motion & Safe Utilities ----------
+
+  const SVG_NS = "http://www.w3.org/2000/svg";
+  const SPRING_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
+  const reducedMotionQuery = window.matchMedia
+    ? window.matchMedia("(prefers-reduced-motion: reduce)")
+    : null;
+
+  function prefersReducedMotion() {
+    return Boolean(reducedMotionQuery && reducedMotionQuery.matches);
+  }
+
+  function attachSurfaceSheen(el) {
+    if (!el || el.dataset.sheenBound === "1") return;
+    el.dataset.sheenBound = "1";
+    el.classList.add("sheen-surface");
+    let rafId = 0;
+    let lastX = 0;
+    let lastY = 0;
+    el.addEventListener("pointermove", (e) => {
+      if (prefersReducedMotion()) return;
+      const rect = el.getBoundingClientRect();
+      lastX = e.clientX - rect.left;
+      lastY = e.clientY - rect.top;
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => {
+          el.style.setProperty("--mx", `${lastX.toFixed(1)}px`);
+          el.style.setProperty("--my", `${lastY.toFixed(1)}px`);
+          rafId = 0;
+        });
+      }
+    });
+  }
+
+  function createCheckSvg(svgClass, pathClass) {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("class", svgClass);
+    const path = document.createElementNS(SVG_NS, "path");
+    path.setAttribute("d", "M3.2 8.4L6.6 11.8L12.8 4.4");
+    path.setAttribute("class", pathClass);
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function createAnimatedCheckbox({ checked, ariaLabel, onChange }) {
+    const wrapper = createEl("label", "check-control");
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "check-control-input";
+    input.checked = Boolean(checked);
+    input.setAttribute("aria-label", ariaLabel);
+    input.addEventListener("change", () => onChange(input.checked));
+
+    const box = createEl("span", "check-box");
+    box.appendChild(createCheckSvg("check-svg", "check-path"));
+
+    wrapper.appendChild(input);
+    wrapper.appendChild(box);
+    return { wrapper, input };
+  }
+
+  function animateCountUp(el, target, duration = 450) {
+    const endVal = Number(target) || 0;
+    if (prefersReducedMotion() || endVal <= 0) {
+      el.textContent = String(endVal);
+      return;
+    }
+    const startTime = performance.now();
+    el.textContent = "0";
+    function tick(now) {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      const current = Math.round(eased * endVal);
+      el.textContent = String(current);
+      if (t < 1) {
+        window.requestAnimationFrame(tick);
+      } else {
+        el.textContent = String(endVal);
+      }
+    }
+    window.requestAnimationFrame(tick);
+  }
+
+  function showToast(message) {
+    if (!els.toastPill || !message) return;
+    clearChildren(els.toastPill);
+    els.toastPill.appendChild(createCheckSvg("copy-check-svg", "copy-check-path"));
+    els.toastPill.appendChild(createEl("span", "", message));
+    els.toastPill.classList.remove("hidden");
+
+    if (!prefersReducedMotion() && typeof els.toastPill.animate === "function") {
+      els.toastPill.animate(
+        [
+          { opacity: 0, transform: "translateY(14px) scale(0.96)" },
+          { opacity: 1, transform: "translateY(0) scale(1)" },
+        ],
+        { duration: 240, easing: SPRING_EASE }
+      );
+    }
+
+    window.clearTimeout(els.toastPill._toastTimer);
+    els.toastPill._toastTimer = window.setTimeout(() => {
+      els.toastPill.classList.add("hidden");
+    }, 2400);
+  }
 
   function clearChildren(node) {
     while (node.firstChild) {
@@ -119,11 +228,14 @@
     return ok;
   }
 
-  function flashButtonCopied(button, defaultLabel, successLabel = "Copied!") {
+  function flashButtonCopied(button, defaultLabel, toastMessage) {
     const original = button.dataset.defaultLabel || defaultLabel;
     button.dataset.defaultLabel = original;
-    button.textContent = successLabel;
+    clearChildren(button);
+    button.appendChild(createCheckSvg("copy-check-svg", "copy-check-path"));
+    button.appendChild(document.createTextNode("Copied!"));
     button.classList.add("is-copied");
+    if (toastMessage) showToast(toastMessage);
     window.clearTimeout(button._copyTimer);
     button._copyTimer = window.setTimeout(() => {
       button.textContent = original;
@@ -219,8 +331,17 @@
 
   // ---------- Composer Collapse / Expand ----------
 
-  function setComposerCollapsed(collapsed) {
-    state.composerCollapsed = Boolean(collapsed && state.compiledResponse);
+  function setComposerCollapsed(collapsed, options = {}) {
+    const nextCollapsed = Boolean(collapsed && state.compiledResponse);
+    const shouldAnimate =
+      Boolean(options.animate) &&
+      nextCollapsed !== state.composerCollapsed &&
+      !prefersReducedMotion() &&
+      typeof els.composerCard.animate === "function";
+
+    const beforeHeight = shouldAnimate ? els.composerCard.getBoundingClientRect().height : 0;
+
+    state.composerCollapsed = nextCollapsed;
     els.composerCard.classList.toggle("is-collapsed", state.composerCollapsed);
     els.composerCollapsedBar.classList.toggle("hidden", !state.composerCollapsed);
     els.composerExpandedBody.classList.toggle("hidden", state.composerCollapsed);
@@ -239,18 +360,43 @@
         els.collapsedModeBadge.textContent = "Offline Rule Fallback";
       }
     }
+
+    if (shouldAnimate) {
+      const afterHeight = els.composerCard.getBoundingClientRect().height;
+      if (Math.abs(beforeHeight - afterHeight) > 1) {
+        els.composerCard.animate(
+          [
+            { height: `${beforeHeight}px`, overflow: "hidden" },
+            { height: `${afterHeight}px`, overflow: "hidden" },
+          ],
+          { duration: 300, easing: SPRING_EASE }
+        );
+      }
+      const target = state.composerCollapsed ? els.composerCollapsedBar : els.composerExpandedBody;
+      target.animate(
+        [
+          { opacity: 0, transform: state.composerCollapsed ? "translateY(-6px)" : "translateY(8px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        { duration: 280, easing: SPRING_EASE }
+      );
+    }
   }
 
   // ---------- Working State Initialization ----------
 
   function buildWorkingStateFromResponse(resp) {
-    const briefSections = (resp.brief_sections || []).map((field) => ({
-      key: field.key,
-      label: field.label,
-      value: field.value,
-      provenance: field.provenance,
-      source_item_ids: Array.isArray(field.source_item_ids) ? [...field.source_item_ids] : [],
-    }));
+    const briefSections = (resp.brief_sections || []).map((field) => {
+      const isEmptyNonEdited =
+        field.provenance !== "User Edited" && (!field.value || field.value.trim() === "");
+      return {
+        key: field.key,
+        label: field.label,
+        value: isEmptyNonEdited ? "To be confirmed" : field.value,
+        provenance: isEmptyNonEdited ? "To be confirmed" : field.provenance,
+        source_item_ids: Array.isArray(field.source_item_ids) ? [...field.source_item_ids] : [],
+      };
+    });
 
     const checklist = (resp.deliverables_checklist || []).map((item) => ({
       id: item.id,
@@ -318,6 +464,15 @@
     });
   }
 
+  function triggerPulse(elements) {
+    if (prefersReducedMotion()) return;
+    elements.forEach((el) => {
+      el.classList.remove("is-pulsing");
+      void el.offsetWidth;
+      el.classList.add("is-pulsing");
+    });
+  }
+
   function activateByItemIds(itemIds, options = {}) {
     const idSet = new Set(itemIds.filter(Boolean));
     if (idSet.size === 0) return;
@@ -341,24 +496,25 @@
       }
     });
 
+    const scrollBehavior = prefersReducedMotion() ? "auto" : "smooth";
+
     if (options.scrollToCard && matchingCards.length > 0) {
       if (state.activeView !== "all" && state.activeView !== "triage") {
-        setActiveView("all");
+        setActiveView("all", { animate: true });
       }
-      matchingCards[0].scrollIntoView({ behavior: "smooth", block: "nearest" });
+      matchingCards[0].scrollIntoView({ behavior: scrollBehavior, block: "center" });
     }
 
     if (options.scrollToMark && matchingMarks.length > 0) {
-      matchingMarks[0].scrollIntoView({ behavior: "smooth", block: "nearest" });
+      matchingMarks[0].scrollIntoView({ behavior: scrollBehavior, block: "center" });
     }
 
     if (options.pulseMarks) {
-      matchingMarks.forEach((mark) => {
-        mark.classList.remove("is-pulsing");
-        // Force reflow so pulse animation restarts reliably
-        void mark.offsetWidth;
-        mark.classList.add("is-pulsing");
-      });
+      triggerPulse(matchingMarks);
+    }
+
+    if (options.pulseCards) {
+      triggerPulse(matchingCards);
     }
   }
 
@@ -387,7 +543,7 @@
     }
   }
 
-  function renderReadinessStrip(resp) {
+  function renderReadinessStrip(resp, options = {}) {
     const stats = resp.verification_stats || {};
     const confirmed = stats.confirmed_count ?? 0;
     const unclear = stats.unclear_count ?? 0;
@@ -416,9 +572,13 @@
     ];
     pills.forEach(({ num, label, cls }) => {
       const pill = createEl("span", cls);
-      pill.appendChild(createEl("span", "count-num", String(num)));
+      const countEl = createEl("span", "count-num", String(num));
+      pill.appendChild(countEl);
       pill.appendChild(createEl("span", "", label));
       els.readinessCounts.appendChild(pill);
+      if (options.animateNumbers) {
+        animateCountUp(countEl, num, 450);
+      }
     });
 
     if (resp.mode === "rule_fallback") {
@@ -446,7 +606,7 @@
 
   // ---------- Rendering: Left Pane (Source Text + Telemetry) ----------
 
-  function renderSourceText(resp) {
+  function renderSourceText(resp, options = {}) {
     clearChildren(els.sourceTextView);
     const originalText = resp.original_text || "";
     const items = Array.isArray(resp.items) ? resp.items : [];
@@ -468,6 +628,7 @@
     });
 
     const sortedPoints = Array.from(boundaries).sort((a, b) => a - b);
+    let markIndex = 0;
 
     for (let i = 0; i < sortedPoints.length - 1; i += 1) {
       const segStart = sortedPoints[i];
@@ -487,6 +648,11 @@
       const mark = document.createElement("mark");
       const hasUnclear = covering.some((item) => item.status === "Unclear");
       mark.className = hasUnclear ? "hl-unclear" : "hl-confirmed";
+      if (options.sweep && !prefersReducedMotion()) {
+        mark.classList.add("hl-sweep");
+        mark.style.setProperty("--mark-delay", `${markIndex * 45}ms`);
+      }
+      markIndex += 1;
 
       const coveringIds = covering.map((item) => item.id);
       mark.dataset.itemIds = coveringIds.join(",");
@@ -505,12 +671,12 @@
         clearActiveHighlights();
       });
       mark.addEventListener("click", () => {
-        activateByItemIds(coveringIds, { scrollToCard: true });
+        activateByItemIds(coveringIds, { scrollToCard: true, pulseCards: true });
       });
       mark.addEventListener("keydown", (e) => {
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
-          activateByItemIds(coveringIds, { scrollToCard: true });
+          activateByItemIds(coveringIds, { scrollToCard: true, pulseCards: true });
         }
       });
 
@@ -518,7 +684,7 @@
     }
   }
 
-  function renderTelemetry(resp) {
+  function renderTelemetry(resp, options = {}) {
     const stats = resp.verification_stats || {};
     els.totalCandidatesBadge.textContent = `${stats.total_candidates ?? 0} candidates`;
 
@@ -537,9 +703,13 @@
     metrics.forEach((metric) => {
       const cell = createEl("div", "telemetry-cell");
       cell.title = metric.full;
-      cell.appendChild(createEl("span", "telemetry-value", String(metric.value)));
+      const valEl = createEl("span", "telemetry-value", String(metric.value));
+      cell.appendChild(valEl);
       cell.appendChild(createEl("span", "telemetry-label", metric.label));
       els.telemetryGrid.appendChild(cell);
+      if (options.animateNumbers) {
+        animateCountUp(valEl, metric.value, 450);
+      }
     });
 
     clearChildren(els.auditLogList);
@@ -586,6 +756,7 @@
     const card = createEl("article", `item-card ${statusClass}`);
     card.dataset.itemId = item.id;
     card.tabIndex = 0;
+    attachSurfaceSheen(card);
 
     const top = createEl("div", "item-card-top");
     top.appendChild(createEl("span", "badge badge-category", item.category));
@@ -675,6 +846,13 @@
     if (!state.workingState) return;
 
     state.workingState.briefSections.forEach((field) => {
+      const isEmptyNonEdited =
+        field.provenance !== "User Edited" && (!field.value || field.value.trim() === "");
+      if (isEmptyNonEdited) {
+        field.value = "To be confirmed";
+        field.provenance = "To be confirmed";
+      }
+
       const row = createEl("div", "brief-field-row");
       const header = createEl("div", "brief-field-header");
 
@@ -716,16 +894,16 @@
     els.checklistCount.textContent = `${list.length} ${list.length === 1 ? "item" : "items"}`;
 
     list.forEach((item, index) => {
-      const row = createEl("div", "checklist-row");
+      const row = createEl("div", `checklist-row${item.checked ? " is-checked" : ""}`);
 
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.className = "checklist-checkbox";
-      checkbox.checked = Boolean(item.checked);
-      checkbox.setAttribute("aria-label", `Toggle deliverable: ${item.text}`);
-      checkbox.addEventListener("change", () => {
-        item.checked = checkbox.checked;
-        persistState();
+      const { wrapper: checkWrapper } = createAnimatedCheckbox({
+        checked: Boolean(item.checked),
+        ariaLabel: `Toggle deliverable: ${item.text}`,
+        onChange: (checked) => {
+          item.checked = checked;
+          row.classList.toggle("is-checked", checked);
+          persistState();
+        },
       });
 
       const body = createEl("div", "checklist-body");
@@ -769,7 +947,7 @@
         body.appendChild(createEl("div", "checklist-quote", `Source quote: "${item.exact_quote}"`));
       }
 
-      row.appendChild(checkbox);
+      row.appendChild(checkWrapper);
       row.appendChild(body);
       els.checklistItems.appendChild(row);
     });
@@ -784,14 +962,13 @@
     state.workingState.questions.forEach((q, idx) => {
       const row = createEl("div", "question-row");
 
-      const checkbox = document.createElement("input");
-      checkbox.type = "checkbox";
-      checkbox.className = "question-checkbox";
-      checkbox.checked = Boolean(q.selected);
-      checkbox.setAttribute("aria-label", `Include question ${idx + 1} in client message`);
-      checkbox.addEventListener("change", () => {
-        q.selected = checkbox.checked;
-        persistState();
+      const { wrapper: checkWrapper } = createAnimatedCheckbox({
+        checked: Boolean(q.selected),
+        ariaLabel: `Include question ${idx + 1} in client message`,
+        onChange: (checked) => {
+          q.selected = checked;
+          persistState();
+        },
       });
 
       const body = createEl("div", "question-body");
@@ -816,7 +993,7 @@
         body.appendChild(createEl("p", "question-reason", `Why it matters: ${q.reason}`));
       }
 
-      row.appendChild(checkbox);
+      row.appendChild(checkWrapper);
       row.appendChild(body);
       els.questionsList.appendChild(row);
 
@@ -824,9 +1001,42 @@
     });
   }
 
-  // ---------- View Filter ----------
+  // ---------- View Filter with True FLIP Animation ----------
 
-  function setActiveView(view) {
+  function positionFilterIndicator(animate = true) {
+    const indicator = els.filterPillIndicator;
+    const activePill = els.filterPills.find((p) => p.classList.contains("is-active"));
+    if (!indicator || !activePill) return;
+
+    if (!animate || prefersReducedMotion()) {
+      indicator.style.transition = "none";
+    } else {
+      indicator.style.transition = "";
+    }
+
+    indicator.style.width = `${activePill.offsetWidth}px`;
+    indicator.style.height = `${activePill.offsetHeight}px`;
+    indicator.style.transform = `translate(${activePill.offsetLeft}px, ${activePill.offsetTop}px)`;
+
+    if (!animate || prefersReducedMotion()) {
+      void indicator.offsetWidth;
+      indicator.style.transition = "";
+    }
+  }
+
+  function setActiveView(view, options = {}) {
+    const sections = [els.sectionTriage, els.sectionBrief, els.sectionQuestions];
+    const shouldFlip = Boolean(options.animate) && !prefersReducedMotion();
+
+    const firstRects = new Map();
+    if (shouldFlip) {
+      sections.forEach((sec) => {
+        if (!sec.classList.contains("hidden")) {
+          firstRects.set(sec, sec.getBoundingClientRect());
+        }
+      });
+    }
+
     state.activeView = view;
     els.filterPills.forEach((pill) => {
       const isMatch = pill.dataset.view === view;
@@ -844,32 +1054,101 @@
     if (view === "all" || view === "questions") {
       els.questionsList.querySelectorAll("textarea").forEach(autoSizeTextarea);
     }
+
+    positionFilterIndicator(Boolean(options.animate));
+
+    if (shouldFlip) {
+      sections.forEach((sec) => {
+        if (sec.classList.contains("hidden") || typeof sec.animate !== "function") return;
+        const lastRect = sec.getBoundingClientRect();
+        const firstRect = firstRects.get(sec);
+        if (firstRect) {
+          const dx = firstRect.left - lastRect.left;
+          const dy = firstRect.top - lastRect.top;
+          if (Math.abs(dx) > 0.5 || Math.abs(dy) > 0.5) {
+            sec.animate(
+              [
+                { transform: `translate(${dx}px, ${dy}px)` },
+                { transform: "translate(0, 0)" },
+              ],
+              { duration: 280, easing: SPRING_EASE }
+            );
+          }
+        } else {
+          sec.animate(
+            [
+              { opacity: 0, transform: "translateY(8px)" },
+              { opacity: 1, transform: "translateY(0)" },
+            ],
+            { duration: 260, easing: SPRING_EASE }
+          );
+        }
+      });
+    }
+  }
+
+  // ---------- Staggered Audit Cascade ----------
+
+  function runCompileCascade() {
+    if (prefersReducedMotion()) return;
+    const cascadeTargets = [
+      els.readinessStrip,
+      document.querySelector(".source-card"),
+      document.querySelector(".telemetry-card"),
+      document.querySelector(".workspace-toolbar"),
+      ...Array.from(document.querySelectorAll(".item-card")),
+    ].filter(Boolean);
+
+    cascadeTargets.forEach((el, idx) => {
+      if (typeof el.animate !== "function") return;
+      el.animate(
+        [
+          { opacity: 0, transform: "translateY(10px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        {
+          duration: 340,
+          delay: idx * 32,
+          easing: SPRING_EASE,
+          fill: "backwards",
+        }
+      );
+    });
   }
 
   // ---------- Render Entire Workspace ----------
 
-  function renderWorkspace() {
+  function renderWorkspace(options = {}) {
     if (!state.compiledResponse || !state.workingState) {
       els.workspaceShell.classList.add("hidden");
       renderModePill(null);
-      setComposerCollapsed(false);
+      setComposerCollapsed(false, { animate: Boolean(options.animateComposer) });
       updateClearDraftVisibility();
       return;
     }
 
     els.workspaceShell.classList.remove("hidden");
     renderModePill(state.compiledResponse);
-    setComposerCollapsed(state.composerCollapsed);
-    renderReadinessStrip(state.compiledResponse);
-    renderSourceText(state.compiledResponse);
-    renderTelemetry(state.compiledResponse);
+    const targetCollapsed =
+      options.composerCollapsed !== undefined
+        ? options.composerCollapsed
+        : state.composerCollapsed;
+    setComposerCollapsed(targetCollapsed, { animate: Boolean(options.animateComposer) });
+    renderReadinessStrip(state.compiledResponse, { animateNumbers: Boolean(options.animateCompile) });
+    renderSourceText(state.compiledResponse, { sweep: Boolean(options.animateCompile) });
+    renderTelemetry(state.compiledResponse, { animateNumbers: Boolean(options.animateCompile) });
     renderTriage(state.compiledResponse);
     renderBriefFields();
     renderChecklist();
     renderQuestions();
-    setActiveView(state.activeView);
+    setActiveView(state.activeView, { animate: false });
+    window.requestAnimationFrame(() => positionFilterIndicator(false));
     updateAutosaveStatus();
     updateClearDraftVisibility();
+
+    if (options.animateCompile) {
+      runCompileCascade();
+    }
   }
 
   // ---------- Export Formatting ----------
@@ -1035,9 +1314,12 @@
       const data = await res.json();
       state.compiledResponse = data;
       state.workingState = buildWorkingStateFromResponse(data);
-      state.composerCollapsed = true;
+      renderWorkspace({
+        composerCollapsed: true,
+        animateComposer: true,
+        animateCompile: true,
+      });
       persistState();
-      renderWorkspace();
     } catch (_) {
       showError("Network error: could not reach the BriefReady API. Check that the server is running.");
     } finally {
@@ -1069,7 +1351,7 @@
     els.compileBtn.addEventListener("click", compileBrief);
 
     els.expandComposerBtn.addEventListener("click", () => {
-      setComposerCollapsed(false);
+      setComposerCollapsed(false, { animate: true });
       els.rawTextInput.focus();
     });
 
@@ -1138,33 +1420,58 @@
 
     els.filterPills.forEach((pill) => {
       pill.addEventListener("click", () => {
-        setActiveView(pill.dataset.view);
+        setActiveView(pill.dataset.view, { animate: true });
         persistState();
       });
+    });
+
+    window.addEventListener("resize", () => {
+      positionFilterIndicator(false);
     });
 
     els.copyBriefBtn.addEventListener("click", async () => {
       const md = formatFullBriefMarkdown();
       const ok = await copyText(md);
-      if (ok) flashButtonCopied(els.copyBriefBtn, "Copy Full Brief (MD)");
+      if (ok) {
+        flashButtonCopied(
+          els.copyBriefBtn,
+          "Copy Full Brief (MD)",
+          "Copied Markdown brief to clipboard"
+        );
+      }
     });
 
     els.copyQuestionsTopBtn.addEventListener("click", async () => {
       const txt = formatClientQuestionsText();
       const ok = await copyText(txt);
-      if (ok) flashButtonCopied(els.copyQuestionsTopBtn, "Copy Client Questions");
+      if (ok) {
+        flashButtonCopied(
+          els.copyQuestionsTopBtn,
+          "Copy Client Questions",
+          "Copied client questions to clipboard"
+        );
+      }
     });
 
     els.copyQuestionsSectionBtn.addEventListener("click", async () => {
       const txt = formatClientQuestionsText();
       const ok = await copyText(txt);
-      if (ok) flashButtonCopied(els.copyQuestionsSectionBtn, "Copy Selected Questions");
+      if (ok) {
+        flashButtonCopied(
+          els.copyQuestionsSectionBtn,
+          "Copy Selected Questions",
+          "Copied selected questions to clipboard"
+        );
+      }
     });
   }
 
   // ---------- Bootstrap ----------
 
   function init() {
+    attachSurfaceSheen(document.querySelector(".source-card"));
+    attachSurfaceSheen(document.querySelector(".telemetry-card"));
+
     const saved = loadPersistedState();
     if (saved) {
       state.rawText = typeof saved.rawText === "string" ? saved.rawText : "";
