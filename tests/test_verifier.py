@@ -243,6 +243,60 @@ def test_gemini_rate_limit_rotates_to_next_key(monkeypatch):
     assert response.original_text[page_count.span_start:page_count.span_end] == "4 pages"
 
 
+def test_model_failover_on_503_uses_next_model(monkeypatch):
+    used_models = []
+    payload = '{"items":[],"client_questions":[]}'
+
+    class Busy(Exception):
+        code = 503
+
+    class Interactions:
+        def create(self, **kwargs):
+            used_models.append(kwargs["model"])
+            if kwargs["model"] == "primary-model":
+                raise Busy("UNAVAILABLE high demand")
+            return types.SimpleNamespace(output_text=payload)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = Interactions()
+
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["key"])
+    monkeypatch.setattr(extractor, "gemini_model_name", lambda: "primary-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "backup-one, backup-two")
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    response = extractor.analyze_with_gemini("Please build a small web site.")
+    assert used_models == ["primary-model", "backup-one"]
+    assert response.mode == "gemini_verified"
+    assert response.model_used == "backup-one"
+
+
+def test_multi_item_brief_section_uses_clean_lines():
+    raw = "We need a home page and a contact page."
+    items = [
+        make_item(quote="home page", title="Home", summary="Home page included."),
+        make_item(quote="contact page", title="Contact", summary="Contact page included."),
+    ]
+    response = run(raw, items)
+    value = next(field.value for field in response.brief_sections if field.key == "deliverables")
+    assert value == "- Home: Home page included\n- Contact: Contact page included"
+    assert ".; " not in value
+
+
+def test_questions_deduplicate_by_topic_overlap():
+    supplied = [
+        ClientQuestion(id="q1", priority="Clarifier", question="When is the target launch date?", reason="Schedule."),
+        ClientQuestion(id="q2", priority="Blocker", question="What is the deadline for launch?", reason="Schedule."),
+        ClientQuestion(id="q3", priority="Clarifier", question="Which payment gateway should we use?", reason="Payments."),
+    ]
+    response = run("We need a site.", questions=supplied)
+    questions = [q.question.lower() for q in response.client_questions]
+    assert sum("launch" in q or "deadline" in q for q in questions) == 1
+    assert sum("payment" in q for q in questions) == 1
+
+
 def test_gemini_hang_times_out_and_returns_http_200_fallback(monkeypatch):
     started = threading.Event()
     release = threading.Event()

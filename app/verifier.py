@@ -54,6 +54,19 @@ def _normal(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", " ", value.lower()).strip()
 
 
+def _question_topic(value: str) -> str | None:
+    """Map common paraphrases to a stable client-decision topic."""
+    text = _normal(value)
+    topics = (
+        ("deadline", ("deadline", "launch date", "target date", "milestone", "timeline", "when will", "when should")),
+        ("payment", ("payment gateway", "payment method", "payment provider", "stripe", "razorpay", "checkout")),
+        ("budget", ("budget", "cost", "price", "spend", "affordable")),
+        ("pages", ("pages", "screens", "deliverables", "scope breakdown", "what is included")),
+        ("responsibilities", ("content", "copy", "images", "logo", "hosting", "domain", "asset", "who will provide")),
+    )
+    return next((topic for topic, terms in topics if any(term in text for term in terms)), None)
+
+
 def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedItem]) -> bool:
     # Verified quotes are useful for decisions that are absent from the raw text
     # only when coming from a trusted structured source; summaries are excluded
@@ -114,7 +127,10 @@ def _brief_sections(items: list[ExtractedItem]) -> list[BriefField]:
         if evidence:
             result.append(BriefField(
                 key=key, label=label,
-                value="; ".join(f"{item.title}: {item.summary}" for item in evidence),
+                value="\n".join(
+                    f"- {item.title.rstrip(' .;:')}: {item.summary.strip().rstrip('.;:')}"
+                    for item in evidence
+                ),
                 provenance="Client Confirmed", source_item_ids=[item.id for item in evidence],
             ))
         else:
@@ -165,11 +181,21 @@ def _candidate_questions(supplied: list[ClientQuestion], items: list[ExtractedIt
 
     # Deduplicate normalized questions and retain the higher priority when needed.
     unique: dict[str, ClientQuestion] = {}
+    seen_topics: dict[str, str] = {}
     for question in questions:
         key = _normal(question.question)
+        topic = _question_topic(question.question)
+        topic_key = f"topic:{topic}" if topic else key
+        existing_key = seen_topics.get(topic_key)
+        if existing_key is not None:
+            previous = unique[existing_key]
+            if question.priority == "Blocker" and previous.priority == "Clarifier":
+                unique[existing_key] = question
+            continue
         previous = unique.get(key)
         if previous is None or (question.priority == "Blocker" and previous.priority == "Clarifier"):
             unique[key] = question
+            seen_topics[topic_key] = key
     result = list(unique.values())
     generic = (
         ("Who is the primary audience for this project?", "Clarifier", "The brief does not identify the primary audience."),
