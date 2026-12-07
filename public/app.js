@@ -11,6 +11,7 @@
     activeView: "all",
     compiledResponse: null,
     workingState: null,
+    composerCollapsed: false,
     isLoading: false,
     savedAt: null,
   };
@@ -20,6 +21,13 @@
     compileModePill: document.getElementById("compile-mode-pill"),
     healthPill: document.getElementById("health-pill"),
     healthText: document.getElementById("health-text"),
+    composerCard: document.getElementById("composer-card"),
+    composerCollapsedBar: document.getElementById("composer-collapsed-bar"),
+    composerExpandedBody: document.getElementById("composer-expanded-body"),
+    collapsedPreview: document.getElementById("collapsed-preview"),
+    collapsedCharCount: document.getElementById("collapsed-char-count"),
+    collapsedModeBadge: document.getElementById("collapsed-mode-badge"),
+    expandComposerBtn: document.getElementById("expand-composer-btn"),
     clearDraftBtn: document.getElementById("clear-draft-btn"),
     samplesContainer: document.getElementById("samples-container"),
     rawTextInput: document.getElementById("raw-text-input"),
@@ -30,6 +38,11 @@
     compileBtnLabel: document.getElementById("compile-btn-label"),
     clearInputBtn: document.getElementById("clear-input-btn"),
     forceFallbackCheckbox: document.getElementById("force-fallback-checkbox"),
+    workspaceShell: document.getElementById("workspace-shell"),
+    readinessStrip: document.getElementById("readiness-strip"),
+    readinessVerdictBadge: document.getElementById("readiness-verdict-badge"),
+    readinessCounts: document.getElementById("readiness-counts"),
+    fallbackNoticeStrip: document.getElementById("fallback-notice-strip"),
     workspace: document.getElementById("workspace"),
     sourceTextView: document.getElementById("source-text-view"),
     totalCandidatesBadge: document.getElementById("total-candidates-badge"),
@@ -137,6 +150,14 @@
 
   // ---------- LocalStorage Persistence ----------
 
+  function hasPersistedDraft() {
+    try {
+      return window.localStorage.getItem(STORAGE_KEY) !== null;
+    } catch (_) {
+      return false;
+    }
+  }
+
   function persistState() {
     state.savedAt = new Date().toISOString();
     const payload = {
@@ -175,6 +196,7 @@
     } catch (_) {
       // Ignore storage errors
     }
+    updateClearDraftVisibility();
   }
 
   function updateAutosaveStatus() {
@@ -191,8 +213,32 @@
   }
 
   function updateClearDraftVisibility() {
-    const hasDraft = Boolean(state.compiledResponse) || state.rawText.trim().length > 0;
-    els.clearDraftBtn.classList.toggle("hidden", !hasDraft);
+    const show = hasPersistedDraft();
+    els.clearDraftBtn.classList.toggle("hidden", !show);
+  }
+
+  // ---------- Composer Collapse / Expand ----------
+
+  function setComposerCollapsed(collapsed) {
+    state.composerCollapsed = Boolean(collapsed && state.compiledResponse);
+    els.composerCard.classList.toggle("is-collapsed", state.composerCollapsed);
+    els.composerCollapsedBar.classList.toggle("hidden", !state.composerCollapsed);
+    els.composerExpandedBody.classList.toggle("hidden", state.composerCollapsed);
+
+    if (state.composerCollapsed && state.compiledResponse) {
+      const sourceText = (state.compiledResponse.original_text || state.rawText || "").trim();
+      const singleLine = sourceText.replace(/\s+/g, " ");
+      els.collapsedPreview.textContent = singleLine;
+      els.collapsedCharCount.textContent = `${sourceText.length.toLocaleString()} chars`;
+
+      if (state.compiledResponse.mode === "gemini_verified") {
+        els.collapsedModeBadge.className = "status-pill status-gemini";
+        els.collapsedModeBadge.textContent = `Gemini Verified · ${state.compiledResponse.model_used || "Gemini"}`;
+      } else {
+        els.collapsedModeBadge.className = "status-pill status-fallback";
+        els.collapsedModeBadge.textContent = "Offline Rule Fallback";
+      }
+    }
   }
 
   // ---------- Working State Initialization ----------
@@ -316,7 +362,7 @@
     }
   }
 
-  // ---------- Rendering: Header & Mode ----------
+  // ---------- Rendering: Header, Mode & Kickoff Readiness Strip ----------
 
   function renderModePill(resp) {
     if (!resp) {
@@ -335,6 +381,67 @@
       els.compileModePill.className = "status-pill status-fallback";
       els.compileModePill.textContent = "Offline Rule Fallback";
       els.compileModePill.title = resp.fallback_reason || "Deterministic local rule extraction";
+    }
+  }
+
+  function renderReadinessStrip(resp) {
+    const stats = resp.verification_stats || {};
+    const confirmed = stats.confirmed_count ?? 0;
+    const unclear = stats.unclear_count ?? 0;
+    const missing = stats.missing_count ?? 0;
+    const questionsCount = state.workingState
+      ? state.workingState.questions.length
+      : (resp.client_questions || []).length;
+
+    if (missing === 0 && unclear === 0) {
+      els.readinessVerdictBadge.className = "verdict-badge is-ready";
+      els.readinessVerdictBadge.textContent = "Ready for Client Sign-Off";
+    } else if (missing > 0) {
+      els.readinessVerdictBadge.className = "verdict-badge is-not-ready";
+      els.readinessVerdictBadge.textContent = "Not Ready for Kickoff";
+    } else {
+      els.readinessVerdictBadge.className = "verdict-badge is-needs-clarification";
+      els.readinessVerdictBadge.textContent = "Not Ready for Kickoff";
+    }
+
+    clearChildren(els.readinessCounts);
+    const pills = [
+      { num: confirmed, label: "Confirmed", cls: "readiness-count-pill is-confirmed" },
+      { num: unclear, label: "Unclear", cls: "readiness-count-pill is-unclear" },
+      { num: missing, label: "Missing", cls: "readiness-count-pill is-missing" },
+      { num: questionsCount, label: "Client Questions", cls: "readiness-count-pill" },
+    ];
+    pills.forEach(({ num, label, cls }) => {
+      const pill = createEl("span", cls);
+      pill.appendChild(createEl("span", "count-num", String(num)));
+      pill.appendChild(createEl("span", "", label));
+      els.readinessCounts.appendChild(pill);
+    });
+
+    if (resp.mode === "rule_fallback") {
+      clearChildren(els.fallbackNoticeStrip);
+      const reason = resp.fallback_reason || "Deterministic rule-based extraction used.";
+      const isManual =
+        state.forceFallback ||
+        reason.toLowerCase().includes("explicitly requested");
+
+      const prefix = createEl(
+        "strong",
+        "",
+        isManual ? "Offline Fallback Mode selected: " : "API Fallback active: "
+      );
+      els.fallbackNoticeStrip.appendChild(prefix);
+      els.fallbackNoticeStrip.appendChild(
+        document.createTextNode(
+          isManual
+            ? `${reason} — running locally via Python rules without calling Gemini.`
+            : `${reason} — safely fell back to local Python rules.`
+        )
+      );
+      els.fallbackNoticeStrip.classList.remove("hidden");
+    } else {
+      clearChildren(els.fallbackNoticeStrip);
+      els.fallbackNoticeStrip.classList.add("hidden");
     }
   }
 
@@ -435,7 +542,6 @@
       els.telemetryGrid.appendChild(cell);
     });
 
-    // Audit drawer
     clearChildren(els.auditLogList);
     const items = Array.isArray(resp.items) ? resp.items : [];
     const noteEntries = [];
@@ -470,7 +576,14 @@
   // ---------- Rendering: Right Pane Section A (Requirement Triage) ----------
 
   function buildTriageCard(item) {
-    const card = createEl("article", "item-card");
+    const statusClass =
+      item.status === "Confirmed"
+        ? "item-confirmed"
+        : item.status === "Unclear"
+        ? "item-unclear"
+        : "item-missing";
+
+    const card = createEl("article", `item-card ${statusClass}`);
     card.dataset.itemId = item.id;
     card.tabIndex = 0;
 
@@ -575,7 +688,7 @@
 
       const textarea = createEl("textarea", "brief-field-textarea");
       textarea.id = inputId;
-      textarea.rows = 2;
+      textarea.rows = 1;
       textarea.value = field.value;
 
       textarea.addEventListener("input", () => {
@@ -591,7 +704,6 @@
       row.appendChild(textarea);
       els.briefFieldsList.appendChild(row);
 
-      // Size cleanly after attachment
       window.requestAnimationFrame(() => autoSizeTextarea(textarea));
     });
   }
@@ -726,7 +838,6 @@
     els.sectionBrief.classList.toggle("hidden", view !== "all" && view !== "brief");
     els.sectionQuestions.classList.toggle("hidden", view !== "all" && view !== "questions");
 
-    // Re-fit textareas when unhiding brief/questions
     if (view === "all" || view === "brief") {
       els.briefFieldsList.querySelectorAll("textarea").forEach(autoSizeTextarea);
     }
@@ -739,14 +850,17 @@
 
   function renderWorkspace() {
     if (!state.compiledResponse || !state.workingState) {
-      els.workspace.classList.add("hidden");
+      els.workspaceShell.classList.add("hidden");
       renderModePill(null);
+      setComposerCollapsed(false);
       updateClearDraftVisibility();
       return;
     }
 
-    els.workspace.classList.remove("hidden");
+    els.workspaceShell.classList.remove("hidden");
     renderModePill(state.compiledResponse);
+    setComposerCollapsed(state.composerCollapsed);
+    renderReadinessStrip(state.compiledResponse);
     renderSourceText(state.compiledResponse);
     renderTelemetry(state.compiledResponse);
     renderTriage(state.compiledResponse);
@@ -831,8 +945,8 @@
       els.healthPill.classList.remove("is-error");
       els.healthPill.classList.add("is-healthy");
       els.healthText.textContent = data.gemini_configured
-        ? `API Healthy · Gemini Ready`
-        : `API Healthy · Offline Fallback Only`;
+        ? "API Healthy · Gemini Ready"
+        : "API Healthy · Offline Fallback Only";
       els.healthPill.title = `Backend v${data.version || "1.0.0"} · Default model: ${data.model || "n/a"}`;
     } catch (_) {
       els.healthPill.classList.remove("is-healthy");
@@ -921,6 +1035,7 @@
       const data = await res.json();
       state.compiledResponse = data;
       state.workingState = buildWorkingStateFromResponse(data);
+      state.composerCollapsed = true;
       persistState();
       renderWorkspace();
     } catch (_) {
@@ -937,22 +1052,37 @@
       state.rawText = els.rawTextInput.value;
       updateCharCounter();
       hideError();
-      persistState();
+      if (state.rawText.trim().length === 0 && !state.compiledResponse) {
+        clearPersistedState();
+      } else {
+        persistState();
+      }
     });
 
     els.forceFallbackCheckbox.addEventListener("change", () => {
       state.forceFallback = els.forceFallbackCheckbox.checked;
-      persistState();
+      if (hasPersistedDraft() || state.compiledResponse || state.rawText.trim().length > 0) {
+        persistState();
+      }
     });
 
     els.compileBtn.addEventListener("click", compileBrief);
+
+    els.expandComposerBtn.addEventListener("click", () => {
+      setComposerCollapsed(false);
+      els.rawTextInput.focus();
+    });
 
     els.clearInputBtn.addEventListener("click", () => {
       els.rawTextInput.value = "";
       state.rawText = "";
       updateCharCounter();
       hideError();
-      persistState();
+      if (!state.compiledResponse) {
+        clearPersistedState();
+      } else {
+        persistState();
+      }
       els.rawTextInput.focus();
     });
 
@@ -963,6 +1093,7 @@
       state.activeView = "all";
       state.compiledResponse = null;
       state.workingState = null;
+      state.composerCollapsed = false;
       state.savedAt = null;
       els.rawTextInput.value = "";
       els.forceFallbackCheckbox.checked = false;
@@ -976,6 +1107,7 @@
       if (!state.compiledResponse) return;
       state.workingState = buildWorkingStateFromResponse(state.compiledResponse);
       persistState();
+      renderReadinessStrip(state.compiledResponse);
       renderBriefFields();
       renderChecklist();
       renderQuestions();
@@ -1026,7 +1158,7 @@
     els.copyQuestionsSectionBtn.addEventListener("click", async () => {
       const txt = formatClientQuestionsText();
       const ok = await copyText(txt);
-      if (ok) flashButtonCopied(els.copyQuestionsSectionBtn, "Copy Selected Questions for Client");
+      if (ok) flashButtonCopied(els.copyQuestionsSectionBtn, "Copy Selected Questions");
     });
   }
 
@@ -1040,6 +1172,7 @@
       state.activeView = saved.activeView || "all";
       state.compiledResponse = saved.compiledResponse || null;
       state.workingState = saved.workingState || null;
+      state.composerCollapsed = Boolean(saved.compiledResponse);
       state.savedAt = saved.savedAt || null;
 
       els.rawTextInput.value = state.rawText;
