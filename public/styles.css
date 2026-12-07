@@ -894,17 +894,18 @@ body {
   width: 12px;
   height: 12px;
   border-radius: 3px;
-  border: 1px solid transparent;
+  border: 1.5px solid transparent;
+  flex-shrink: 0;
 }
 
 .swatch-confirmed {
-  background-color: var(--confirmed-bg);
-  border-color: var(--confirmed-border);
+  background-color: #A7F3D0;
+  border-color: #059669;
 }
 
 .swatch-unclear {
-  background-color: var(--unclear-bg);
-  border-color: var(--unclear-border);
+  background-color: #FDE68A;
+  border-color: #D97706;
 }
 
 .legend-hint {
