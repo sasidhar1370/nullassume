@@ -126,6 +126,17 @@ def test_fallback_extracts_literal_currency_budget():
     assert raw[budget.span_start:budget.span_end] == budget.exact_quote
 
 
+@pytest.mark.parametrize("amount", ["₹12,000", "₹15k", "Rs. 12,000", "INR 12,000", "$500"])
+def test_fallback_extracts_currency_values_with_exact_verified_spans(amount):
+    raw = f"Project budget is {amount}."
+    response = analyze_with_fallback(raw, "test")
+    budget = next(item for item in response.items if item.title == "Explicit budget")
+    assert budget.status == "Confirmed"
+    assert budget.category == "constraint"
+    assert budget.exact_quote == amount
+    assert raw[budget.span_start:budget.span_end] == amount
+
+
 def test_brief_compiles_only_verified_confirmed_items():
     raw = "We need a website. It has 5 pages."
     confirmed = make_item(quote="5 pages", category="deliverable", title="Page count", summary="The project has five pages")
@@ -258,6 +269,8 @@ def test_gemini_hang_times_out_and_returns_http_200_fallback(monkeypatch):
         body = response.json()
         assert body["mode"] == "rule_fallback"
         assert "TimeoutError" in body["fallback_reason"]
+        assert "Build a website" not in body["fallback_reason"]
+        assert "fake-key" not in body["fallback_reason"]
         assert 5 <= len(body["client_questions"]) <= 7
     finally:
         release.set()
@@ -269,6 +282,35 @@ def test_gemini_key_parsing_trims_and_ignores_empty_values(monkeypatch):
     assert extractor.get_api_keys() == ["key-one", "key-two"]
     monkeypatch.setenv("GEMINI_API_KEY", "  key-three  ")
     assert extractor.get_api_keys() == ["key-one", "key-two", "key-three"]
+
+
+def test_interactions_schema_error_uses_generate_content_compatibility_path(monkeypatch):
+    payload = '{"items":[],"client_questions":[]}'
+
+    class SchemaError(Exception):
+        code = 400
+
+    class FakeInteractions:
+        def create(self, **kwargs):
+            raise SchemaError("invalid response schema")
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            assert kwargs["config"]["response_mime_type"] == "application/json"
+            assert kwargs["config"]["response_schema"].__name__ == "LLMExtractionPayload"
+            return types.SimpleNamespace(text=payload)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = FakeInteractions()
+            self.models = FakeModels()
+
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["fake-key"])
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    response = extractor.analyze_with_gemini("Please build a website for our studio.")
+    assert response.mode == "gemini_verified"
 
 
 @pytest.mark.parametrize("raw", ["", "   ", "short", "x" * 10001])

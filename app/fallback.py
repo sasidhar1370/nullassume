@@ -14,7 +14,10 @@ _MONTH_DATE = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b",
     re.I,
 )
-_BUDGET = re.compile(r"(?:\$\s?\d[\d,]*(?:\.\d{1,2})?|₹\s?\d[\d,]*(?:\.\d{1,2})?|\bINR\s?\d[\d,]*(?:\.\d{1,2})?)", re.I)
+_BUDGET = re.compile(
+    r"(?:₹\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|Rs\.?\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|INR\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|\$\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?)",
+    re.I,
+)
 
 
 def _item(category: str, title: str, summary: str, status: str, quote: str, start: int, end: int) -> ExtractedItem:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeoutError
 from typing import Any
@@ -17,8 +18,8 @@ load_dotenv()
 
 DEFAULT_MODEL = "gemini-4-hydrogen"
 DEFAULT_THINKING_LEVEL = "low"
-DEFAULT_TIMEOUT_SECONDS = 8.0
-MAX_REQUEST_SECONDS = 16.0
+DEFAULT_TIMEOUT_SECONDS = 20.0
+MAX_REQUEST_SECONDS = 36.0
 
 SYSTEM_INSTRUCTION = """You compile project briefs from client text. Extract across all five categories: deliverable, feature, constraint, date, and responsibility. Never invent unstated requirements, dates, or technical specifications. For every Confirmed or Unclear item, copy exact_quote as an exact contiguous verbatim substring from the input; do not use ellipses and do not paraphrase. Mark subjective or vague wording such as modern, simple, ASAP, and quickly as Unclear. Draft 5 to 7 short, polite, copy-ready client questions. Label every question Blocker or Clarifier. Only mark facts Confirmed when the client explicitly states them."""
 
@@ -56,6 +57,31 @@ def _is_quota_or_rate_limit(exc: Exception) -> bool:
     ))
 
 
+def _safe_error_summary(exc: Exception, raw_text: str, api_keys: list[str]) -> str:
+    """Return one sanitized diagnostic line without request text or credentials."""
+    summary = " ".join(str(exc).split())
+    if raw_text:
+        summary = summary.replace(raw_text, "[request redacted]")
+    for api_key in api_keys:
+        if api_key:
+            summary = summary.replace(api_key, "[key redacted]")
+    summary = re.sub(r"AIza[0-9A-Za-z_-]{20,}", "[key redacted]", summary)
+    summary = re.sub(
+        r"(?i)(api[_-]?key|access[_-]?token|authorization|bearer|token)\s*[:=]\s*(?:bearer\s+)?[^\s,;]+",
+        r"\1=[redacted]", summary,
+    )
+    summary = re.sub(r"[\r\n\t]+", " ", summary).strip()
+    return summary[:240] if summary else "No provider error detail"
+
+
+def _is_schema_api_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    message = str(exc).lower()
+    return str(code) == "400" and any(term in message for term in (
+        "schema", "response_format", "structured output", "invalid argument", "invalid_request",
+    ))
+
+
 def _payload_to_candidates(payload: LLMExtractionPayload) -> tuple[list[ExtractedItem], list[ClientQuestion]]:
     items = []
     for index, item in enumerate(payload.items, 1):
@@ -79,7 +105,10 @@ def analyze_with_gemini(raw_text: str):
     try:
         from google import genai
     except Exception as exc:
-        return analyze_with_fallback(raw_text, f"Gemini SDK unavailable ({type(exc).__name__})")
+        return analyze_with_fallback(
+            raw_text,
+            f"Gemini SDK unavailable ({type(exc).__name__}): {_safe_error_summary(exc, raw_text, keys)}",
+        )
 
     model_name = gemini_model_name()
     thinking_level = os.getenv("GEMINI_THINKING_LEVEL", DEFAULT_THINKING_LEVEL).strip() or DEFAULT_THINKING_LEVEL
@@ -99,36 +128,65 @@ def analyze_with_gemini(raw_text: str):
             def create_interaction():
                 client = genai.Client(
                     api_key=api_key,
-                    http_options={"timeout": int(attempt_timeout * 1000)},
-                )
-                return client.interactions.create(
-                    model=model_name,
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    input=user_prompt,
-                    store=False,
-                    generation_config={"thinking_level": thinking_level, "temperature": 0.1},
-                    response_format={
-                        "type": "text", "mime_type": "application/json",
-                        "schema": LLMExtractionPayload.model_json_schema(),
+                    http_options={
+                        "timeout": int(attempt_timeout * 1000),
+                        "retry_options": {"attempts": 1},
                     },
                 )
+                try:
+                    return client.interactions.create(
+                        model=model_name,
+                        system_instruction=SYSTEM_INSTRUCTION,
+                        input=user_prompt,
+                        store=False,
+                        generation_config={"thinking_level": thinking_level, "temperature": 0.1},
+                        response_format={
+                            "type": "text", "mime_type": "application/json",
+                            "schema": LLMExtractionPayload.model_json_schema(),
+                        },
+                    )
+                except Exception as exc:
+                    if not _is_schema_api_error(exc):
+                        raise
+                    # The Interactions API format above matches the installed
+                    # google-genai 3.7.0 docs. Keep GenerateContent as a bounded
+                    # compatibility path for a model-specific schema rejection.
+                    return client.models.generate_content(
+                        model=model_name,
+                        contents=user_prompt,
+                        config={
+                            "system_instruction": SYSTEM_INSTRUCTION,
+                            "temperature": 0.1,
+                            "thinking_config": {"thinking_level": thinking_level},
+                            "response_mime_type": "application/json",
+                            "response_schema": LLMExtractionPayload,
+                        },
+                    )
 
             future = executor.submit(create_interaction)
             interaction = future.result(timeout=attempt_timeout)
         except FutureTimeoutError as exc:
             future.cancel()
             executor.shutdown(wait=False, cancel_futures=True)
-            return analyze_with_fallback(raw_text, f"Gemini attempt timed out ({type(exc).__name__})")
+            summary = f"Provider call exceeded the {attempt_timeout:g}s attempt deadline"
+            return analyze_with_fallback(
+                raw_text, f"Gemini attempt timed out ({type(exc).__name__}): {summary}",
+            )
         except Exception as exc:  # Provider errors use a safe offline path or rotate quota-limited keys.
             executor.shutdown(wait=False, cancel_futures=True)
             if _is_quota_or_rate_limit(exc) and index + 1 < len(keys) and time.monotonic() < deadline:
                 continue
-            return analyze_with_fallback(raw_text, f"Gemini request failed ({type(exc).__name__})")
+            return analyze_with_fallback(
+                raw_text,
+                f"Gemini request failed ({type(exc).__name__}): {_safe_error_summary(exc, raw_text, keys)}",
+            )
         else:
             executor.shutdown(wait=True)
 
         try:
             output_text = getattr(interaction, "output_text", None)
+            if not isinstance(output_text, str):
+                output_text = getattr(interaction, "text", None)
             if not isinstance(output_text, str):
                 raise ValueError("Gemini response did not contain output_text")
             payload = LLMExtractionPayload.model_validate_json(output_text)
@@ -137,8 +195,14 @@ def analyze_with_gemini(raw_text: str):
                 raw_text, candidates, questions, mode="gemini_verified", model_used=model_name,
             )
         except Exception as exc:
-            return analyze_with_fallback(raw_text, f"Gemini response validation failed ({type(exc).__name__})")
-    return analyze_with_fallback(raw_text, "Gemini request deadline reached (TimeoutError)")
+            return analyze_with_fallback(
+                raw_text,
+                f"Gemini response validation failed ({type(exc).__name__}): {_safe_error_summary(exc, raw_text, keys)}",
+            )
+    return analyze_with_fallback(
+        raw_text,
+        "Gemini request deadline reached (TimeoutError): Shared 36s request budget exhausted",
+    )
 
 
 def analyze(raw_text: str, force_fallback: bool = False):
