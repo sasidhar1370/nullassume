@@ -46,8 +46,13 @@ def find_unquoted_scope_terms(summary: str, title: str, exact_quote: str | None)
     """Find technical scope claims in title/summary absent from the verified quote."""
     claim_text = f"{title} {summary}"
     quote_text = exact_quote or ""
+    aliases = {"auth": "authentication", "authentication": "auth", "db": "database", "database": "db",
+               "app": "application", "application": "app", "ecommerce": "e commerce", "admin": "administration",
+               "administration": "admin", "dev": "development", "development": "dev"}
+    quote_normal = _normal(quote_text)
     return [label for label, pattern in CLAIM_SCOPE_TERMS
-            if pattern.search(claim_text) and not pattern.search(quote_text)]
+            if pattern.search(claim_text) and not pattern.search(quote_text)
+            and not (aliases.get(label) and aliases[label] in quote_normal)]
 
 
 def _normal(value: str) -> str:
@@ -63,6 +68,8 @@ def _question_topic(value: str) -> str | None:
         ("budget", ("budget", "cost", "price", "spend", "affordable")),
         ("pages", ("pages", "screens", "deliverables", "scope breakdown", "what is included")),
         ("responsibilities", ("content", "copy", "images", "logo", "hosting", "domain", "asset", "who will provide")),
+        ("roles_auth", ("role", "permission", "auth", "login", "account", "member")),
+        ("visual_style", ("visual style", "reference website", "look you want", "design style")),
     )
     return next((topic for topic, terms in topics if any(term in text for term in terms)), None)
 
@@ -72,6 +79,11 @@ def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedI
     # only when coming from a trusted structured source; summaries are excluded
     # because the claim-scope guard may have found overreach in them.
     evidence = " ".join(item.exact_quote or "" for item in confirmed_items)
+    if rule["key"] == "definition_of_done":
+        return bool(re.search(r"\b(definition of done|deploy(?:ment)?|vercel|netlify|hosting|hosted|live on|acceptance criteria|hand[- ]?off|handover)\b", f"{raw_text} {evidence}", re.I))
+    if rule["key"] == "commerce_flow" and re.search(r"\b(stripe|razorpay|paypal|square|upi)\b", raw_text, re.I):
+        # Gateway is settled; retain the commerce gap if order handling is still open.
+        return bool(re.search(r"\b(fulfillment|fulfilment|inventory|order flow|order management|pickup|delivery)\b", raw_text, re.I))
     if rule.get("trigger") and not rule["trigger"].search(raw_text):
         return True
     requirements = rule.get("required")
@@ -117,8 +129,7 @@ def _brief_sections(items: list[ExtractedItem]) -> list[BriefField]:
         ("constraints", "Constraints & Budget", [i for i in confirmed if i.category == "constraint"]),
         ("responsibilities", "Content & Responsibilities", [i for i in confirmed if i.category == "responsibility"]),
         ("definition_of_done", "Definition of Done / Launch", [
-            i for i in confirmed if i.category in ("responsibility", "constraint")
-            and re.search(r"\b(done|acceptance|hosting|host|domain|handoff|hand-off|launch)\b",
+            i for i in confirmed if re.search(r"\b(done|acceptance|hosting|host|domain|handoff|hand-off|handover|launch|deploy(?:ment)?|vercel|netlify)\b",
                           f"{i.title} {i.summary} {i.exact_quote or ''}", re.I)
         ]),
     )
@@ -182,7 +193,16 @@ def _candidate_questions(supplied: list[ClientQuestion], items: list[ExtractedIt
                 else:
                     question = "What visual style, layout, or 2–3 reference websites do you have in mind?"
             else:
-                question = f"Could you clarify {title}?"
+                if item.category == "responsibility" or any(word in title for word in ("hosting", "domain", "content", "asset")):
+                    question = "Who will provide the text, images, and branding assets, and who will manage domain and hosting?"
+                elif item.category == "date" or any(word in title for word in ("deadline", "launch", "date")):
+                    question = "What specific target launch date or milestone deadline are you aiming for?"
+                elif item.category == "constraint" and "budget" in title:
+                    question = "What budget range have you allocated for this project?"
+                elif item.category in ("deliverable", "feature"):
+                    question = "Which pages, screens, and features should be included in the project?"
+                else:
+                    question = "What visual style or 2–3 reference websites best match the look you want?"
             questions.append(ClientQuestion(
                 id=f"question-{len(questions) + 1}",
                 priority="Blocker" if item.status == "Missing" else "Clarifier",
@@ -248,7 +268,8 @@ def verify_candidates(
     for index, candidate in enumerate(candidates, 1):
         new_id = f"item-{index}"
         old_to_new.setdefault(candidate.id, new_id)
-        items.append(candidate.model_copy(deep=True, update={"id": new_id, "span_start": None, "span_end": None}))
+        items.append(candidate.model_copy(deep=True, update={"id": new_id, "span_start": None, "span_end": None,
+                                                              "title": candidate.title.rstrip(" ;:")}))
     questions = [q.model_copy(deep=True, update={"related_item_id": old_to_new.get(q.related_item_id, q.related_item_id)})
                  for q in candidate_questions]
 
@@ -301,7 +322,7 @@ def verify_candidates(
                 })
                 vague_downgraded += 1
         if item.status == "Confirmed" and item.exact_quote:
-            unquoted = find_unquoted_scope_terms(item.summary, item.title, item.exact_quote)
+            unquoted = find_unquoted_scope_terms(item.summary, item.title, raw_text)
             if unquoted:
                 item = item.model_copy(update={
                     "needs_human_review": True,
@@ -310,6 +331,18 @@ def verify_candidates(
                 })
                 claim_scope_flagged += 1
         verified.append(item)
+
+    # Multiple lexicon hits can describe the same exact source span; keep one card.
+    unique_spans: set[tuple[str, int, int]] = set()
+    deduplicated: list[ExtractedItem] = []
+    for item in verified:
+        span_key = (item.status, item.span_start, item.span_end)
+        if item.span_start is not None and item.span_end is not None and span_key in unique_spans:
+            continue
+        if item.span_start is not None and item.span_end is not None:
+            unique_spans.add(span_key)
+        deduplicated.append(item)
+    verified = deduplicated
 
     confirmed = [item for item in verified if item.status == "Confirmed"]
     gaps: list[ExtractedItem] = []

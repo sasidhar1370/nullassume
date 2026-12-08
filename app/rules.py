@@ -26,7 +26,8 @@ CLAIM_SCOPE_LABELS = (
     "admin", "dashboard", "hosting", "domain", "analytics", "api", "integration",
     "multilingual", "dark mode", "accessibility", "wcag", "ssl", "cloud", "user roles",
     "permissions", "data export", "email notifications", "search", "filtering", "upload",
-    "subscription", "booking", "delivery", "order fulfillment",
+    "subscription", "booking", "delivery", "order fulfillment", "oauth2", "postgresql", "redis",
+    "graphql", "docker", "aws", "microservices", "hipaa", "gdpr",
 )
 CLAIM_SCOPE_TERMS = tuple((label, _term_pattern(label)) for label in CLAIM_SCOPE_LABELS)
 
@@ -86,7 +87,7 @@ DEPENDENCY_RULES = (
         "category": "feature", "priority": "Blocker",
         "question": "Who will use the portal, what permissions should each role have, and what data needs managing or exporting?",
         "reason": "Registration and admin portals need clear access and data-management rules.",
-        "trigger": re.compile(r"\b(login|portal|dashboard|admin|register|registration|account|member)\b", re.I),
+        "trigger": re.compile(r"\b(login|portal|dashboard|admin|register|registration|account|member|auth(?:entication)?)\b", re.I),
         "required": (
             re.compile(r"\b(user roles?|administrator role|admin role|organizer role|attendee role)\b", re.I),
             re.compile(r"\b(permissions?|access levels?)\b", re.I),

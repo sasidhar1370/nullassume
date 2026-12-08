@@ -88,6 +88,34 @@ def test_universal_dependency_rules_add_missing_decisions():
     assert response.verification_stats.dependency_gaps_added >= 4
 
 
+def test_complete_portfolio_spec_has_no_false_portal_gap_and_launch_section():
+    raw = "Static portfolio website, 3 pages (Home, Work, Contact), client supplies all content, launch June 10, deploy to Vercel, acceptance criteria agreed."
+    items = [
+        make_item(quote="portfolio website", title="Portfolio website", summary="Static portfolio website", category="deliverable"),
+        make_item(quote="3 pages (Home, Work, Contact)", title="Page list", summary="3 pages named Home, Work, Contact", category="deliverable", item_id="pages"),
+        make_item(quote="client supplies all content", title="Content", summary="Client supplies all content", category="responsibility", item_id="content"),
+        make_item(quote="June 10", title="Launch date", summary="Launch June 10", category="date", item_id="date"),
+        make_item(quote="deploy to Vercel", title="Deployment", summary="Deploy to Vercel", category="feature", item_id="deploy"),
+        make_item(quote="acceptance criteria", title="Acceptance", summary="Acceptance criteria agreed", category="responsibility", item_id="accept"),
+    ]
+    response = run(raw, items)
+    missing = [item for item in response.items if item.status == "Missing"]
+    assert not any(item.category == "feature" and "portal" in item.title.lower() for item in missing)
+    assert not any("Dependency Rule:" in " ".join(item.verification_notes) for item in missing)
+    section = next(field for field in response.brief_sections if field.key == "definition_of_done")
+    assert section.value != "To be confirmed"
+
+
+def test_natural_page_summary_and_auth_alias_do_not_trigger_scope_warning():
+    raw = "We need 4 pages (Home, Events, Schedule, Register) and user auth."
+    item = make_item(quote="4 pages (Home, Events, Schedule, Register)", title="Pages;", summary="Four core pages and user authentication", category="deliverable")
+    response = run(raw, [item])
+    confirmed = next(item for item in response.items if item.category == "deliverable")
+    assert confirmed.status == "Confirmed"
+    assert confirmed.needs_human_review is False
+    assert confirmed.title == "Pages"
+
+
 @pytest.mark.parametrize(
     ("raw", "expected"),
     [
@@ -106,7 +134,7 @@ def test_partial_conditional_details_do_not_close_the_full_dependency():
     portal = run("Build an admin portal with an administrator role.")
     assert any(item.status == "Missing" and item.title == "Portal roles, permissions, and data management" for item in portal.items)
     launch = run("We will provide hosting for launch.")
-    assert any(item.status == "Missing" and item.title == "Definition of done and launch handoff" for item in launch.items)
+    assert not any(item.status == "Missing" and item.title == "Definition of done and launch handoff" for item in launch.items)
     assert all(not item.needs_human_review for item in launch.items if item.status == "Missing")
 
 
@@ -117,6 +145,26 @@ def test_offline_fallback_extracts_explicit_phrases(phrase, category):
     item = next(item for item in response.items if item.exact_quote and item.exact_quote.lower() == phrase)
     assert item.status == "Confirmed" and item.category == category
     assert raw[item.span_start:item.span_end] == phrase
+
+
+def test_offline_fallback_extracts_ecommerce_and_gateway_spans():
+    raw = "Build an e-commerce app with Razorpay payments."
+    response = analyze_with_fallback(raw)
+    app_item = next(item for item in response.items if item.exact_quote == "e-commerce app")
+    payment_item = next(item for item in response.items if item.exact_quote == "Razorpay payments")
+    assert app_item.status == payment_item.status == "Confirmed"
+    assert raw[app_item.span_start:app_item.span_end] == app_item.exact_quote
+    assert raw[payment_item.span_start:payment_item.span_end] == payment_item.exact_quote
+
+
+def test_duplicate_same_span_unclear_items_collapse():
+    raw = "Please start ASAP."
+    candidates = [
+        make_item(quote="ASAP", title="Urgency", summary="ASAP", status="Unclear", item_id="u1"),
+        make_item(quote="ASAP", title="Timing", summary="ASAP", status="Unclear", item_id="u2"),
+    ]
+    response = run(raw, candidates)
+    assert sum(item.status == "Unclear" and item.exact_quote == "ASAP" for item in response.items) == 1
 
 
 def test_vague_wording_uses_natural_questions():
@@ -180,8 +228,8 @@ def test_not_found_fallback_error_preserves_primary_error_class(monkeypatch):
     monkeypatch.setitem(sys.modules, "google", fake_google)
     response = extractor.analyze_with_gemini("Please build a website for the studio.")
     assert response.mode == "rule_fallback"
-    assert "503" in response.fallback_reason
-    assert "404" not in response.fallback_reason
+    assert "temporarily busy" in response.fallback_reason
+    assert "NotFoundError" not in response.fallback_reason
 
 
 def test_fallback_extracts_literal_currency_budget():
@@ -364,9 +412,44 @@ def test_primary_503_fails_over_to_stable_free_tier_model(monkeypatch):
     fake_google.genai = types.SimpleNamespace(Client=FakeClient)
     monkeypatch.setitem(sys.modules, "google", fake_google)
     response = extractor.analyze_with_gemini("Please build a website for the studio.")
-    assert seen == [("gemini-4-hydrogen", "low"), ("gemini-3.8-flash", "low")]
+    assert seen == [("gemini-4-hydrogen", "low"), ("gemini-3.5-flash-lite", "low")]
     assert response.mode == "gemini_verified"
-    assert response.model_used == "gemini-3.8-flash"
+    assert response.model_used == "gemini-3.5-flash-lite"
+
+
+def test_primary_429_immediately_fails_over_to_flash_lite(monkeypatch):
+    import time
+
+    seen = []
+    payload = '{"items":[],"client_questions":[]}'
+
+    class QuotaError(Exception):
+        code = 429
+
+    class Interactions:
+        def create(self, **kwargs):
+            seen.append(kwargs["model"])
+            if kwargs["model"] == "gemini-4-hydrogen":
+                raise QuotaError("RESOURCE_EXHAUSTED")
+            return types.SimpleNamespace(output_text=payload)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = Interactions()
+
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["key"])
+    monkeypatch.setattr(extractor, "gemini_model_name", lambda: "gemini-4-hydrogen")
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    start = time.perf_counter()
+    response = extractor.analyze_with_gemini("Please build a website for the studio.")
+    elapsed = time.perf_counter() - start
+    assert seen == ["gemini-4-hydrogen", "gemini-3.5-flash-lite"]
+    assert elapsed < 1.0
+    assert response.mode == "gemini_verified"
+    assert response.model_used == "gemini-3.5-flash-lite"
 
 
 def test_multi_item_brief_section_uses_clean_lines():
@@ -418,7 +501,9 @@ def test_gemini_hang_times_out_and_returns_http_200_fallback(monkeypatch):
         assert response.status_code == 200
         body = response.json()
         assert body["mode"] == "rule_fallback"
-        assert "TimeoutError" in body["fallback_reason"]
+        assert "timed out" in body["fallback_reason"].lower()
+        assert "TimeoutError" not in body["fallback_reason"]
+        assert not any(char.isdigit() and "." in body["fallback_reason"] for char in body["fallback_reason"])
         assert "Build a website" not in body["fallback_reason"]
         assert "fake-key" not in body["fallback_reason"]
         assert 5 <= len(body["client_questions"]) <= 7
@@ -467,7 +552,8 @@ def test_interactions_schema_error_uses_generate_content_compatibility_path(monk
 def test_input_validation_rejects_empty_short_and_oversized(raw):
     response = client.post("/api/analyze", json={"raw_text": raw})
     assert response.status_code == 422
-    assert "raw_text" in response.text
+    assert "Please enter between 10 and 10,000 characters" in response.json()["detail"]
+    assert "Value error, raw_text" not in response.text
 
 
 def test_xss_payload_is_plain_text_and_preserved():

@@ -18,8 +18,13 @@ _BUDGET = re.compile(
     r"(?:₹\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|Rs\.?\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|INR\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|\$\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?)",
     re.I,
 )
-_DELIVERABLE_PHRASES = ("website", "web app", "landing page", "event registration site", "bakery website", "portfolio site", "menu page")
+_DELIVERABLE_PHRASES = (
+    "website", "web app", "ecommerce app", "e-commerce app", "ecommerce website", "e-commerce website",
+    "landing page", "event registration site", "bakery website", "portfolio site", "portfolio website",
+    "consulting firm website", "menu page",
+)
 _FEATURE_PHRASES = ("online ordering", "admin dashboard", "user login", "contact form", "booking system", "payment integration")
+_GATEWAY_PAYMENT = re.compile(r"\b(?:razorpay|stripe|paypal|upi)\s+payments?\b", re.I)
 
 
 def _item(category: str, title: str, summary: str, status: str, quote: str, start: int, end: int) -> ExtractedItem:
@@ -56,6 +61,7 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
         for phrase in phrases:
             pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)", re.I)
             phrase_candidates.extend((m.start(), m.end(), category, m.group(0)) for m in pattern.finditer(raw_text))
+    phrase_candidates.extend((m.start(), m.end(), "feature", m.group(0)) for m in _GATEWAY_PAYMENT.finditer(raw_text))
     phrase_candidates.sort(key=lambda row: (row[0], -(row[1] - row[0])))
     accepted_spans = []
     for start, end, category, quote in phrase_candidates:

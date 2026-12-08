@@ -41,6 +41,7 @@
     workspaceShell: document.getElementById("workspace-shell"),
     readinessStrip: document.getElementById("readiness-strip"),
     readinessVerdictBadge: document.getElementById("readiness-verdict-badge"),
+    outOfSyncPill: document.getElementById("out-of-sync-pill"),
     readinessCounts: document.getElementById("readiness-counts"),
     fallbackNoticeStrip: document.getElementById("fallback-notice-strip"),
     workspace: document.getElementById("workspace"),
@@ -69,7 +70,6 @@
     checklistItems: document.getElementById("checklist-items"),
     addDeliverableForm: document.getElementById("add-deliverable-form"),
     newDeliverableInput: document.getElementById("new-deliverable-input"),
-    copyQuestionsSectionBtn: document.getElementById("copy-questions-section-btn"),
     questionsList: document.getElementById("questions-list"),
     toastPill: document.getElementById("toast-pill"),
   };
@@ -114,7 +114,12 @@
     svg.setAttribute("aria-hidden", "true");
     svg.setAttribute("class", svgClass);
     const path = document.createElementNS(SVG_NS, "path");
-    path.setAttribute("d", "M3.2 8.4L6.6 11.8L12.8 4.4");
+    path.setAttribute(
+      "d",
+      svgClass.includes("copy-check-svg")
+        ? "M3.2 8.4L6.6 11.8L12.8 4.4"
+        : "M3.1 8.6C4.3 9.9 5.5 11.1 6.7 12.2C8.5 9.5 10.6 6.8 12.9 4.2"
+    );
     path.setAttribute("class", pathClass);
     svg.appendChild(path);
     return svg;
@@ -180,7 +185,7 @@
     window.clearTimeout(els.toastPill._toastTimer);
     els.toastPill._toastTimer = window.setTimeout(() => {
       els.toastPill.classList.add("hidden");
-    }, 2400);
+    }, 2200);
   }
 
   function clearChildren(node) {
@@ -243,21 +248,75 @@
     }, 1800);
   }
 
-  function showError(message) {
-    els.errorBanner.textContent = message;
+  function showError(message, options = {}) {
+    clearChildren(els.errorBanner);
+    els.errorBanner.appendChild(createEl("span", "error-banner-text", message));
+    if (options.showFallbackAction) {
+      const retryBtn = createEl(
+        "button",
+        "btn btn-secondary btn-sm",
+        "Run in Offline Fallback Mode"
+      );
+      retryBtn.type = "button";
+      retryBtn.addEventListener("click", () => {
+        els.forceFallbackCheckbox.checked = true;
+        state.forceFallback = true;
+        syncFallbackSwitchAria();
+        compileBrief();
+      });
+      els.errorBanner.appendChild(retryBtn);
+    }
     els.errorBanner.classList.remove("hidden");
   }
 
   function hideError() {
-    els.errorBanner.textContent = "";
+    clearChildren(els.errorBanner);
     els.errorBanner.classList.add("hidden");
   }
 
   function updateCharCounter() {
-    const trimmedLen = els.rawTextInput.value.trim().length;
+    const trimmedLen = Array.from(els.rawTextInput.value.trim()).length;
     els.charCounter.textContent = `${trimmedLen.toLocaleString()} / 10,000 chars`;
     const isOutOfBounds = trimmedLen > MAX_CHARS || (trimmedLen > 0 && trimmedLen < MIN_CHARS);
     els.charCounter.classList.toggle("is-invalid", isOutOfBounds);
+  }
+
+  function updateOutOfSyncState() {
+    if (!els.outOfSyncPill) return;
+    const isOutOfSync =
+      Boolean(state.compiledResponse) &&
+      els.rawTextInput.value !== state.compiledResponse.original_text;
+    els.outOfSyncPill.classList.toggle("hidden", !isOutOfSync);
+  }
+
+  function syncFallbackSwitchAria() {
+    if (!els.forceFallbackCheckbox) return;
+    els.forceFallbackCheckbox.setAttribute(
+      "aria-checked",
+      els.forceFallbackCheckbox.checked ? "true" : "false"
+    );
+  }
+
+  function updateFilterTabCounts() {
+    if (!state.compiledResponse || !state.workingState) return;
+    const triageCount = Array.isArray(state.compiledResponse.items)
+      ? state.compiledResponse.items.length
+      : 0;
+    const briefCount = state.workingState.checklist.length;
+    const questionsCount = state.workingState.questions.length;
+    const allCount = triageCount + briefCount + questionsCount;
+
+    const countsMap = {
+      all: allCount,
+      triage: triageCount,
+      brief: briefCount,
+      questions: questionsCount,
+    };
+
+    Object.entries(countsMap).forEach(([key, count]) => {
+      const badge = document.querySelector(`[data-tab-count="${key}"]`);
+      if (badge) badge.textContent = String(count);
+    });
   }
 
   // ---------- LocalStorage Persistence ----------
@@ -609,6 +668,7 @@
   function renderSourceText(resp, options = {}) {
     clearChildren(els.sourceTextView);
     const originalText = resp.original_text || "";
+    const codepoints = Array.from(originalText);
     const items = Array.isArray(resp.items) ? resp.items : [];
 
     const validItems = items.filter(
@@ -618,10 +678,10 @@
         Number.isInteger(item.span_end) &&
         item.span_start >= 0 &&
         item.span_end > item.span_start &&
-        item.span_end <= originalText.length
+        item.span_end <= codepoints.length
     );
 
-    const boundaries = new Set([0, originalText.length]);
+    const boundaries = new Set([0, codepoints.length]);
     validItems.forEach((item) => {
       boundaries.add(item.span_start);
       boundaries.add(item.span_end);
@@ -635,7 +695,7 @@
       const segEnd = sortedPoints[i + 1];
       if (segStart >= segEnd) continue;
 
-      const slice = originalText.slice(segStart, segEnd);
+      const slice = codepoints.slice(segStart, segEnd).join("");
       const covering = validItems.filter(
         (item) => item.span_start <= segStart && item.span_end >= segEnd
       );
@@ -936,6 +996,8 @@
         delBtn.addEventListener("click", () => {
           state.workingState.checklist.splice(index, 1);
           renderChecklist();
+          updateFilterTabCounts();
+          positionFilterIndicator(false);
           persistState();
         });
         top.appendChild(delBtn);
@@ -1123,6 +1185,7 @@
       els.workspaceShell.classList.add("hidden");
       renderModePill(null);
       setComposerCollapsed(false, { animate: Boolean(options.animateComposer) });
+      updateOutOfSyncState();
       updateClearDraftVisibility();
       return;
     }
@@ -1141,8 +1204,10 @@
     renderBriefFields();
     renderChecklist();
     renderQuestions();
+    updateFilterTabCounts();
     setActiveView(state.activeView, { animate: false });
     window.requestAnimationFrame(() => positionFilterIndicator(false));
+    updateOutOfSyncState();
     updateAutosaveStatus();
     updateClearDraftVisibility();
 
@@ -1254,6 +1319,7 @@
           els.rawTextInput.value = sample.text;
           state.rawText = sample.text;
           updateCharCounter();
+          updateOutOfSyncState();
           hideError();
           persistState();
           els.rawTextInput.focus();
@@ -1275,20 +1341,43 @@
     els.compileBtnLabel.textContent = loading ? "Compiling…" : "Compile Brief";
   }
 
+  function cleanServerErrorMessage(msg) {
+    return String(msg || "")
+      .replace(/^Value error,\s*/i, "")
+      .replace(/^raw_text\s*[:\-]?\s*/i, "")
+      .trim();
+  }
+
   async function compileBrief() {
     if (state.isLoading) return;
     hideError();
 
     const rawText = els.rawTextInput.value;
+    const trimmedLen = Array.from(rawText.trim()).length;
+    if (trimmedLen < MIN_CHARS) {
+      showError("Please paste at least 10 characters of a client request.");
+      return;
+    }
+    if (trimmedLen > MAX_CHARS) {
+      showError("Please keep your client request under 10,000 characters.");
+      return;
+    }
+
     const forceFallback = els.forceFallbackCheckbox.checked;
     state.rawText = rawText;
     state.forceFallback = forceFallback;
+
+    const controller = typeof AbortController === "function" ? new AbortController() : null;
+    const timeoutId = controller
+      ? window.setTimeout(() => controller.abort(), 55000)
+      : null;
 
     setLoading(true);
     try {
       const res = await fetch("/api/analyze", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller ? controller.signal : undefined,
         body: JSON.stringify({
           raw_text: rawText,
           force_fallback: forceFallback,
@@ -1300,14 +1389,17 @@
         try {
           const errBody = await res.json();
           if (Array.isArray(errBody.detail) && errBody.detail.length > 0) {
-            errorMsg = errBody.detail.map((d) => d.msg || String(d)).join("; ");
+            errorMsg = errBody.detail
+              .map((d) => cleanServerErrorMessage(d.msg || String(d)))
+              .filter(Boolean)
+              .join("; ");
           } else if (typeof errBody.detail === "string") {
-            errorMsg = errBody.detail;
+            errorMsg = cleanServerErrorMessage(errBody.detail);
           }
         } catch (_) {
           // Keep HTTP status fallback
         }
-        showError(errorMsg);
+        showError(errorMsg || `Request failed (HTTP ${res.status})`);
         return;
       }
 
@@ -1320,9 +1412,14 @@
         animateCompile: true,
       });
       persistState();
-    } catch (_) {
-      showError("Network error: could not reach the BriefReady API. Check that the server is running.");
+    } catch (err) {
+      const msg =
+        err && err.name === "AbortError"
+          ? "Request timed out waiting for the BriefReady API."
+          : "Network error: could not reach the BriefReady API.";
+      showError(msg, { showFallbackAction: true });
     } finally {
+      if (timeoutId !== null) window.clearTimeout(timeoutId);
       setLoading(false);
     }
   }
@@ -1333,6 +1430,7 @@
     els.rawTextInput.addEventListener("input", () => {
       state.rawText = els.rawTextInput.value;
       updateCharCounter();
+      updateOutOfSyncState();
       hideError();
       if (state.rawText.trim().length === 0 && !state.compiledResponse) {
         clearPersistedState();
@@ -1343,6 +1441,7 @@
 
     els.forceFallbackCheckbox.addEventListener("change", () => {
       state.forceFallback = els.forceFallbackCheckbox.checked;
+      syncFallbackSwitchAria();
       if (hasPersistedDraft() || state.compiledResponse || state.rawText.trim().length > 0) {
         persistState();
       }
@@ -1359,6 +1458,7 @@
       els.rawTextInput.value = "";
       state.rawText = "";
       updateCharCounter();
+      updateOutOfSyncState();
       hideError();
       if (!state.compiledResponse) {
         clearPersistedState();
@@ -1379,6 +1479,7 @@
       state.savedAt = null;
       els.rawTextInput.value = "";
       els.forceFallbackCheckbox.checked = false;
+      syncFallbackSwitchAria();
       updateCharCounter();
       hideError();
       renderWorkspace();
@@ -1393,6 +1494,8 @@
       renderBriefFields();
       renderChecklist();
       renderQuestions();
+      updateFilterTabCounts();
+      positionFilterIndicator(false);
       updateAutosaveStatus();
     });
 
@@ -1415,6 +1518,8 @@
 
       els.newDeliverableInput.value = "";
       renderChecklist();
+      updateFilterTabCounts();
+      positionFilterIndicator(false);
       persistState();
     });
 
@@ -1431,38 +1536,31 @@
 
     els.copyBriefBtn.addEventListener("click", async () => {
       const md = formatFullBriefMarkdown();
-      const ok = await copyText(md);
-      if (ok) {
-        flashButtonCopied(
-          els.copyBriefBtn,
-          "Copy Full Brief (MD)",
-          "Copied Markdown brief to clipboard"
-        );
-      }
+      await copyText(md);
+      flashButtonCopied(
+        els.copyBriefBtn,
+        "Copy Full Brief (MD)",
+        "Copied full brief (Markdown)"
+      );
     });
 
     els.copyQuestionsTopBtn.addEventListener("click", async () => {
       const txt = formatClientQuestionsText();
-      const ok = await copyText(txt);
-      if (ok) {
-        flashButtonCopied(
-          els.copyQuestionsTopBtn,
-          "Copy Client Questions",
-          "Copied client questions to clipboard"
-        );
-      }
-    });
-
-    els.copyQuestionsSectionBtn.addEventListener("click", async () => {
-      const txt = formatClientQuestionsText();
-      const ok = await copyText(txt);
-      if (ok) {
-        flashButtonCopied(
-          els.copyQuestionsSectionBtn,
-          "Copy Selected Questions",
-          "Copied selected questions to clipboard"
-        );
-      }
+      await copyText(txt);
+      const selectedCount = state.workingState
+        ? state.workingState.questions.filter(
+            (q) => q.selected && q.question.trim().length > 0
+          ).length
+        : 0;
+      const toastMsg =
+        selectedCount === 1
+          ? "Copied 1 client question"
+          : `Copied ${selectedCount} client questions`;
+      flashButtonCopied(
+        els.copyQuestionsTopBtn,
+        "Copy Client Questions",
+        toastMsg
+      );
     });
   }
 
@@ -1486,6 +1584,7 @@
       els.forceFallbackCheckbox.checked = state.forceFallback;
     }
 
+    syncFallbackSwitchAria();
     updateCharCounter();
     bindEvents();
     renderWorkspace();

@@ -3,7 +3,9 @@
 import os
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from app.extractor import analyze, gemini_configured, gemini_model_name
@@ -11,6 +13,14 @@ from app.samples import SAMPLES
 from app.schemas import AnalyzeRequest, AnalyzeResponse
 
 app = FastAPI(title="BriefReady API", version="1.0.0")
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(request: Request, exc: RequestValidationError) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content={"detail": "Please enter between 10 and 10,000 characters of a client request."},
+    )
 
 
 @app.get("/api/health")

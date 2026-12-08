@@ -118,8 +118,25 @@
               <button type="button" id="clear-input-btn" class="btn btn-secondary">Clear</button>
             </div>
             <label class="fallback-toggle" for="force-fallback-checkbox">
-              <input type="checkbox" id="force-fallback-checkbox">
-              <span>Test Offline Fallback (No API)</span>
+              <input
+                type="checkbox"
+                id="force-fallback-checkbox"
+                class="liquid-switch-input"
+                role="switch"
+                aria-checked="false"
+              >
+              <span class="liquid-switch-track" aria-hidden="true">
+                <span class="liquid-switch-knob">
+                  <svg class="switch-icon switch-icon-ai" viewBox="0 0 16 16" fill="none">
+                    <path d="M8 2.2L9.4 5.9L13.2 7.2L9.4 8.5L8 12.2L6.6 8.5L2.8 7.2L6.6 5.9L8 2.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                  </svg>
+                  <svg class="switch-icon switch-icon-offline" viewBox="0 0 16 16" fill="none">
+                    <rect x="3.5" y="7" width="9" height="6.2" rx="1.5" stroke="currentColor" stroke-width="1.5"/>
+                    <path d="M5.5 7V5.2a2.5 2.5 0 0 1 5 0V7" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+                  </svg>
+                </span>
+              </span>
+              <span class="fallback-toggle-label">Test Offline Fallback (No API)</span>
             </label>
           </div>
         </div>
@@ -133,6 +150,9 @@
             <div class="readiness-verdict-group">
               <span class="readiness-kicker">Kickoff Readiness</span>
               <span id="readiness-verdict-badge" class="verdict-badge"></span>
+              <span id="out-of-sync-pill" class="status-pill status-fallback hidden">
+                Draft out of sync — click Compile Brief to refresh
+              </span>
             </div>
             <div id="readiness-counts" class="readiness-counts"></div>
           </div>
@@ -187,20 +207,24 @@
 
           <!-- Right Column: Sticky Toolbar + Triage + Editable Brief + Questions -->
           <div class="workspace-right">
-            <div class="workspace-toolbar card">
+            <div class="workspace-toolbar card liquid-glass">
               <div class="filter-pills" role="tablist" aria-label="Workspace section filter">
                 <span id="filter-pill-indicator" class="filter-pill-indicator" aria-hidden="true"></span>
                 <button type="button" class="filter-pill is-active" data-view="all" role="tab" aria-selected="true">
-                  All
+                  <span>All</span>
+                  <span class="tab-count" data-tab-count="all">0</span>
                 </button>
                 <button type="button" class="filter-pill" data-view="triage" role="tab" aria-selected="false">
-                  Triage
+                  <span>Triage</span>
+                  <span class="tab-count" data-tab-count="triage">0</span>
                 </button>
                 <button type="button" class="filter-pill" data-view="brief" role="tab" aria-selected="false">
-                  Brief &amp; Checklist
+                  <span>Brief &amp; Checklist</span>
+                  <span class="tab-count" data-tab-count="brief">0</span>
                 </button>
                 <button type="button" class="filter-pill" data-view="questions" role="tab" aria-selected="false">
-                  Questions
+                  <span>Questions</span>
+                  <span class="tab-count" data-tab-count="questions">0</span>
                 </button>
               </div>
               <div class="toolbar-copy-actions">
@@ -295,11 +319,8 @@
                 <div>
                   <span class="section-kicker">03 · Client Follow-Up</span>
                   <h2 id="questions-heading" class="section-title">Prioritized Client Questions</h2>
-                  <span class="section-subtitle">Edit questions or uncheck items before copying</span>
+                  <span class="section-subtitle">Edit questions or uncheck items, then use Copy Client Questions above</span>
                 </div>
-                <button type="button" id="copy-questions-section-btn" class="btn-subtle-link">
-                  Copy Selected Questions
-                </button>
               </div>
 
               <div class="card questions-card">
