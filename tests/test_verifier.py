@@ -745,3 +745,55 @@ def test_content_question_dedup_groups_photos_descriptions_and_brand_assets():
     responsibility_questions = [q for q in response.client_questions if "who will provide" in q.question.lower() or "who supplies" in q.question.lower()]
     assert len(responsibility_questions) == 1
     assert responsibility_questions[0].priority == "Blocker"
+
+
+def test_single_confirmed_budget_item_with_two_alternatives_is_downgraded():
+    quote = "$2,500 or €2,200"
+    response = run(
+        f"The project budget is {quote} depending on the final currency choice.",
+        [make_item(quote=quote, category="constraint", title="Project budget", summary=f"Budget: {quote}")],
+    )
+    item = next(item for item in response.items if item.category == "constraint" and item.exact_quote == quote)
+    assert item.status == "Unclear"
+    assert item.provenance == "To be confirmed"
+    assert "Contradiction Guard: multiple conflicting budget figures detected" in item.verification_notes
+    assert any(question.priority == "Blocker" and "one final budget" in question.question for question in response.client_questions)
+
+
+def test_confirmed_date_suppresses_redundant_target_launch_questions():
+    raw = "Please build this website and launch ASAP. The confirmed date is March 10, 2027."
+    date = make_item(
+        quote="March 10, 2027", category="date", title="Confirmed date",
+        summary="Confirmed date: March 10, 2027", item_id="date",
+    )
+    supplied = [ClientQuestion(
+        id="q-date", priority="Clarifier",
+        question="What specific target launch date or milestone deadline are you aiming for?",
+        reason="Date confirmation.",
+    )]
+    response = run(raw, [date], supplied)
+    assert not any("specific target launch date" in question.question.lower() for question in response.client_questions)
+
+
+def test_sleek_and_world_class_style_questions_deduplicate_by_topic():
+    supplied = [
+        ClientQuestion(
+            id="q-style", priority="Clarifier",
+            question="What visual style or design references should we follow?", reason="Style.",
+        ),
+        ClientQuestion(
+            id="q-world", priority="Blocker",
+            question="Do you have examples or references for a world-class look?", reason="References.",
+        ),
+        ClientQuestion(
+            id="q-sleek", priority="Clarifier",
+            question="What style guidelines define a sleek design?", reason="Guidelines.",
+        ),
+    ]
+    response = run("We want a sleek, world-class website.", questions=supplied)
+    visual = [
+        question for question in response.client_questions
+        if any(term in question.question.lower() for term in ("visual style", "design references", "examples or references", "style guidelines"))
+    ]
+    assert len(visual) == 1
+    assert visual[0].priority == "Blocker"

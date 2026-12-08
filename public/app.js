@@ -1559,13 +1559,21 @@
     });
 
     els.copyQuestionsTopBtn.addEventListener("click", async () => {
-      const txt = formatClientQuestionsText();
-      await copyText(txt);
       const selectedCount = state.workingState
         ? state.workingState.questions.filter(
             (q) => q.selected && q.question.trim().length > 0
           ).length
         : 0;
+      if (selectedCount === 0) {
+        window.clearTimeout(els.copyQuestionsTopBtn._copyTimer);
+        els.copyQuestionsTopBtn.textContent =
+          els.copyQuestionsTopBtn.dataset.defaultLabel || "Copy Client Questions";
+        els.copyQuestionsTopBtn.classList.remove("is-copied");
+        showToast("Select at least 1 question to copy");
+        return;
+      }
+      const txt = formatClientQuestionsText();
+      await copyText(txt);
       const toastMsg =
         selectedCount === 1
           ? "Copied 1 client question"

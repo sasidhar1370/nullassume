@@ -25,6 +25,11 @@ _RESIDUAL_VAGUE_TERMS = tuple(
                  "affordable", "cheap", "user-friendly", "fast", "sleek", "world-class",
                  "scalable", "seamless")
 )
+_CURRENCY_AMOUNT = re.compile(
+    r"(?:₹|\$|€|£|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\bRs\.?\s*)\s*\d[\d,]*(?:\.\d+)?\s*[kK]?",
+    re.I,
+)
+_BUDGET_CONFLICT_NOTE = "Contradiction Guard: multiple conflicting budget figures detected"
 
 
 def _is_page_breakdown_item(item: ExtractedItem) -> bool:
@@ -72,6 +77,33 @@ def _prioritize_budget_conflict_question(questions: list[ClientQuestion], items:
         ))
     questions.sort(key=lambda question: 0 if question.priority == "Blocker" else 1)
     return [question.model_copy(update={"id": f"question-{index}"}) for index, question in enumerate(questions[:7], 1)]
+
+
+def _item_has_conflicting_budget(item: ExtractedItem, raw_text: str) -> bool:
+    """Detect alternatives or mixed currencies within one budget item's source neighborhood."""
+    quote = item.exact_quote or ""
+    if item.span_start is not None and item.span_end is not None:
+        nearby = raw_text[max(0, item.span_start - 60):min(len(raw_text), item.span_end + 60)]
+    else:
+        nearby = ""
+    evidence = f"{quote} {nearby}"
+    amounts = list(_CURRENCY_AMOUNT.finditer(evidence))
+    if len(amounts) < 2:
+        return False
+    for left_index, left in enumerate(amounts):
+        for right in amounts[left_index + 1:]:
+            between = evidence[left.end():right.start()]
+            left_currency = re.match(r"\s*(₹|\$|€|£|INR|USD|EUR|GBP|Rs\.?)", left.group(), re.I)
+            right_currency = re.match(r"\s*(₹|\$|€|£|INR|USD|EUR|GBP|Rs\.?)", right.group(), re.I)
+            different_currency = bool(left_currency and right_currency and left_currency.group(1).lower() != right_currency.group(1).lower())
+            alternatives = bool(re.fullmatch(r"\s*(?:or|/|to)\s*", between, re.I))
+            if different_currency or alternatives:
+                return True
+    return False
+
+
+def _is_redundant_launch_question(question: str) -> bool:
+    return bool(re.search(r"\b(?:specific target launch date|target launch date or milestone deadline|target launch date,? and (?:are there )?milestone dates?)\b", question, re.I))
 
 
 def _has_confirmed_gateway(raw_text: str, items: list[ExtractedItem]) -> bool:
@@ -149,7 +181,8 @@ def _question_topic(value: str) -> str | None:
         ("visual_style", (
             "visual style", "reference website", "look you want", "design style",
             "design elements", "clean look", "aesthetic", "look",
-            "modern", "simple", "clean",
+            "modern", "simple", "clean", "sleek", "world class", "examples or references",
+            "design references", "style guidelines",
         )),
     )
     exact_word_terms = {"look", "clean", "modern", "simple", "asap"}
@@ -277,7 +310,10 @@ def _candidate_questions(
         for item in items
     )
     questions: list[ClientQuestion] = []
+    has_confirmed_date = any(item.status == "Confirmed" and item.category == "date" for item in items)
     for q in supplied:
+        if has_confirmed_date and _is_redundant_launch_question(q.question):
+            continue
         if gateway_confirmed and re.search(r"\bpayment\s+(?:method|gateway|provider)\b", q.question, re.I):
             if _FULFILLMENT_PATTERN.search(q.question):
                 questions.append(q.model_copy(update={
@@ -338,6 +374,9 @@ def _candidate_questions(
                 question=question, reason=item.summary,
                 related_item_id=item.id,
             ))
+
+    if has_confirmed_date:
+        questions = [question for question in questions if not _is_redundant_launch_question(question.question)]
 
     # Deduplicate normalized questions and retain the higher priority when needed.
     unique: dict[str, ClientQuestion] = {}
@@ -484,7 +523,7 @@ def verify_candidates(
     # A numeric budget and a distinct numeric amount, or an amount plus a free
     # claim, cannot both be true. Preserve their source spans but mark both open.
     budget_items = [i for i in verified if i.status == "Confirmed" and i.category == "constraint"
-                    and i.exact_quote and re.search(r"(?:₹|\$|\bINR\b|\bRs\.?\s*)\s*\d", i.exact_quote, re.I)]
+                    and i.exact_quote and _CURRENCY_AMOUNT.search(i.exact_quote)]
     numeric_budget_values = set()
     for item in budget_items:
         value_match = re.search(r"\d[\d,]*(?:\.\d+)?\s*[kK]?", item.exact_quote or "")
@@ -492,14 +531,15 @@ def verify_candidates(
             value = value_match.group(0).replace(",", "").strip().lower()
             numeric_budget_values.add(float(value[:-1]) * 1000 if value.endswith("k") else float(value))
     has_free_budget = bool(re.search(r"\b(free|zero budget|no budget)\b", raw_text, re.I))
-    budget_conflict = len(numeric_budget_values) >= 2 or (bool(numeric_budget_values) and has_free_budget)
+    conflicted_budget_items = [item for item in budget_items if _item_has_conflicting_budget(item, raw_text)]
+    budget_conflict = bool(conflicted_budget_items) or len(numeric_budget_values) >= 2 or (bool(numeric_budget_values) and has_free_budget)
     if budget_conflict:
         for index, item in enumerate(verified):
-            if item in budget_items:
+            if item in budget_items and (item in conflicted_budget_items or len(numeric_budget_values) >= 2 or has_free_budget):
                 verified[index] = item.model_copy(update={
                     "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
                     "verification_notes": [*item.verification_notes,
-                        "Contradiction Guard: multiple conflicting budget figures detected"],
+                        _BUDGET_CONFLICT_NOTE],
                 })
 
     # Multiple lexicon hits can describe the same exact source span; keep one card.
