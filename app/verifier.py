@@ -19,6 +19,38 @@ _PAGE_BREAKDOWN_PATTERN = re.compile(
     r"\b\d+[\s-]+(?:pages?|screens?)\b|\b(?:page|screen)\s+(?:list|breakdown|count)\b",
     re.I,
 )
+_STYLE_ITEM_TERMS = re.compile(
+    r"\b(visual|style|design|look|aesthetic|layout|modern|simple|clean|nice|sleek|attractive|professional|polished|beautiful|elegant|intuitive)\b",
+    re.I,
+)
+_TIMELINE_ITEM_TERMS = re.compile(
+    r"\b(asap|deadline|timeline|launch|schedule|timeframe|target date|milestone|christmas|next month|soon|quickly|urgent)\b",
+    re.I,
+)
+_DEFAULT_VISUAL_STYLE_REASON = (
+    "Visual direction terms like 'professional' or 'simple' need concrete references before design starts."
+)
+
+
+def _ensure_terminal_period(text: str) -> str:
+    cleaned = " ".join(text.split()).strip()
+    if not cleaned:
+        return cleaned
+    if cleaned.endswith("."):
+        return cleaned
+    if cleaned.endswith(("!", "?")):
+        return f"{cleaned[:-1]}."
+    return f"{cleaned}."
+
+
+def _find_style_item(items: list[ExtractedItem]) -> ExtractedItem | None:
+    for item in items:
+        if item.status != "Unclear":
+            continue
+        combined = f"{item.title} {item.summary} {item.exact_quote or ''}"
+        if _STYLE_ITEM_TERMS.search(combined) and not _TIMELINE_ITEM_TERMS.search(combined):
+            return item
+    return None
 _RESIDUAL_VAGUE_TERMS = tuple(
     (term, re.compile(rf"\b{re.escape(term)}\b", re.I))
     for term in ("ASAP", "quickly", "soon", "modern", "simple", "clean", "professional",
@@ -338,6 +370,8 @@ def _candidate_questions(
             ))
         else:
             title = item.title.lower()
+            reason = item.summary
+            related_id: str | None = item.id
             if "unclear wording" in title:
                 term = title.split(":", 1)[-1].strip()
                 if term in {"asap", "quickly", "soon", "next month", "fast", "urgent"}:
@@ -347,15 +381,19 @@ def _candidate_questions(
                 else:
                     question = "What visual style, layout, or 2–3 reference websites do you have in mind?"
             else:
-                if item.category == "responsibility" or any(word in title for word in ("hosting", "domain", "content", "asset")):
+                combined_lower = f"{title} {item.summary.lower()} {(item.exact_quote or '').lower()}"
+                vague_hits = find_vague_terms(f"{item.exact_quote or ''} {item.summary}")
+                if item.category == "responsibility" or any(word in title for word in ("hosting", "domain", "content", "asset", "copy", "logo", "handoff")):
                     question = "Who will provide the text, images, and branding assets, and who will manage domain and hosting?"
-                elif item.category == "date" or any(word in title for word in ("deadline", "launch", "date")):
+                elif item.category == "date" or _TIMELINE_ITEM_TERMS.search(combined_lower):
                     question = "What specific target launch date or milestone deadline are you aiming for?"
-                elif item.category == "constraint" and "budget" in title:
+                elif (
+                    (item.category == "constraint" and any(word in combined_lower for word in ("budget", "cost", "price", "afford", "cheap", "spend")))
+                    or any(term in {"affordable", "cheap", "budget-friendly", "reasonable"} for term in vague_hits)
+                ):
                     question = "What budget range have you allocated for this project?"
                 elif item.category in ("deliverable", "feature"):
                     if has_explicit_pages:
-                        vague_hits = find_vague_terms(f"{item.exact_quote or ''} {item.summary}")
                         if any(term in {"asap", "quickly", "soon", "next month", "fast", "urgent"} for term in vague_hits):
                             question = "What specific target launch date or milestone deadline are you aiming for?"
                         elif any(term in {"affordable", "cheap", "budget-friendly", "reasonable"} for term in vague_hits):
@@ -368,11 +406,19 @@ def _candidate_questions(
                         question = "Which pages, screens, and features should be included in the project?"
                 else:
                     question = "What visual style or 2–3 reference websites best match the look you want?"
+                    if not (_STYLE_ITEM_TERMS.search(combined_lower) and not _TIMELINE_ITEM_TERMS.search(combined_lower)):
+                        style_item = _find_style_item(items)
+                        if style_item is not None:
+                            reason = style_item.summary
+                            related_id = style_item.id
+                        else:
+                            reason = _DEFAULT_VISUAL_STYLE_REASON
+                            related_id = None
             questions.append(ClientQuestion(
                 id=f"question-{len(questions) + 1}",
                 priority="Blocker" if item.status == "Missing" else "Clarifier",
-                question=question, reason=item.summary,
-                related_item_id=item.id,
+                question=question, reason=reason,
+                related_item_id=related_id if "unclear wording" not in title else item.id,
             ))
 
     if has_confirmed_date:
@@ -415,7 +461,24 @@ def _candidate_questions(
             ))
             present.add(_normal(question))
     result.sort(key=lambda q: 0 if q.priority == "Blocker" else 1)  # stable within priority
-    return [q.model_copy(update={"id": f"question-{i}"}) for i, q in enumerate(result[:7], 1)]
+    style_item = _find_style_item(items)
+    normalized: list[ClientQuestion] = []
+    for index, q in enumerate(result[:7], 1):
+        reason = q.reason
+        related_item_id = q.related_item_id
+        if _question_topic(q.question) == "visual_style" and _TIMELINE_ITEM_TERMS.search(reason):
+            if style_item is not None:
+                reason = style_item.summary
+                related_item_id = style_item.id
+            else:
+                reason = _DEFAULT_VISUAL_STYLE_REASON
+                related_item_id = None
+        normalized.append(q.model_copy(update={
+            "id": f"question-{index}",
+            "reason": _ensure_terminal_period(reason),
+            "related_item_id": related_item_id,
+        }))
+    return normalized
 
 
 def verify_candidates(

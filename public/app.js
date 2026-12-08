@@ -1546,6 +1546,8 @@
 
     window.addEventListener("resize", () => {
       positionFilterIndicator(false);
+      els.briefFieldsList.querySelectorAll("textarea").forEach(autoSizeTextarea);
+      els.questionsList.querySelectorAll("textarea").forEach(autoSizeTextarea);
     });
 
     els.copyBriefBtn.addEventListener("click", async () => {

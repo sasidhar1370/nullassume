@@ -697,6 +697,44 @@ def test_explicit_page_list_populates_deliverables_and_suppresses_which_pages_qu
     assert not any("which pages, screens, and features should be included" in q for q in questions)
 
 
+def test_visual_style_question_never_carries_asap_rationale_and_all_reasons_end_with_period():
+    raw = (
+        "Hey! We want a simple neighborhood bakery website with online ordering and a menu page ASAP. "
+        "Needs to look professional and affordable. Launch before Christmas if possible."
+    )
+    items = [
+        make_item(
+            quote="ASAP", category="constraint", status="Unclear",
+            title="Urgent timeline", summary="Timeline is described as ASAP", item_id="asap-item",
+        ),
+        make_item(
+            quote="professional", category="feature", status="Unclear",
+            title="Visual polish", summary="Client asks for a professional look", item_id="style-item",
+        ),
+    ]
+    supplied = [
+        ClientQuestion(
+            id="q-style", priority="Clarifier",
+            question="What visual style or 2–3 reference websites best match the look you want?",
+            reason="Timeline is described as ASAP",
+            related_item_id="asap-item",
+        ),
+    ]
+    response = run(raw, items, questions=supplied)
+    for q in response.client_questions:
+        assert q.reason.endswith("."), f"Expected trailing period on reason: {q.reason!r}"
+        if "visual style" in q.question.lower() or "reference website" in q.question.lower():
+            assert "asap" not in q.reason.lower()
+            assert "timeline" not in q.reason.lower()
+
+    offline = analyze_with_fallback(raw)
+    for q in offline.client_questions:
+        assert q.reason.endswith("."), f"Expected trailing period on reason: {q.reason!r}"
+        if "visual style" in q.question.lower() or "reference website" in q.question.lower():
+            assert "asap" not in q.reason.lower()
+            assert "timeline" not in q.reason.lower()
+
+
 def test_residual_vague_sweep_catches_omitted_bakery_terms_with_exact_spans():
     raw = "Hey! We want a simple neighborhood bakery website with online ordering and a menu page ASAP. Needs to look professional and affordable. Launch before Christmas if possible."
     candidates = [make_item(quote="bakery website", category="deliverable", title="Bakery website", summary="A bakery website")]
