@@ -33,7 +33,7 @@ Early client messages often combine vague goals (“make it modern”), loose ti
 From the repository root:
 
 ```bash
-git clone <repository-url>
+git clone https://github.com/sasidhar1370/nullassume.git
 cd nullassume
 python -m venv .venv
 ```
