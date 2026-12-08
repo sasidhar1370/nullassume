@@ -137,6 +137,45 @@ def test_fallback_extracts_literal_dates_with_verbatim_offsets(date):
     assert raw[date_item.span_start:date_item.span_end] == date
 
 
+def test_page_modifiers_and_ordinal_date_typo_extract_exact_spans():
+    raw = "at most 2 redirected pages with in 31th of december"
+    response = analyze_with_fallback(raw)
+    page = next(item for item in response.items if item.title == "Explicit page count")
+    date = next(item for item in response.items if item.title == "Explicit calendar date")
+    assert page.exact_quote == "2 redirected pages"
+    assert raw[page.span_start:page.span_end] == page.exact_quote
+    assert date.exact_quote == "31th of december"
+    assert raw[date.span_start:date.span_end] == date.exact_quote
+
+
+def test_not_found_fallback_error_preserves_primary_error_class(monkeypatch):
+    class ServiceUnavailable(Exception):
+        code = 503
+
+    class NotFoundError(Exception):
+        code = 404
+
+    class Interactions:
+        def create(self, **kwargs):
+            if kwargs["model"] == "gemini-4-hydrogen":
+                raise ServiceUnavailable("UNAVAILABLE")
+            raise NotFoundError("model ID not found")
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = Interactions()
+
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["one"])
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "unverified-model-id")
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    response = extractor.analyze_with_gemini("Please build a website for the studio.")
+    assert response.mode == "rule_fallback"
+    assert "503" in response.fallback_reason
+    assert "404" not in response.fallback_reason
+
+
 def test_fallback_extracts_literal_currency_budget():
     raw = "Project budget is INR 20,000 for the work."
     response = analyze_with_fallback(raw, "test")
