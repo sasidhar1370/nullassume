@@ -22,7 +22,7 @@ DEFAULT_TIMEOUT_SECONDS = 14.0
 MIN_TIMEOUT_SECONDS = 0.1
 MAX_REQUEST_SECONDS = 42.0
 
-SYSTEM_INSTRUCTION = """You compile project briefs from client text. Extract across all five categories: deliverable, feature, constraint, date, and responsibility. Never invent unstated requirements, dates, or technical specifications. For every Confirmed or Unclear item, copy exact_quote as an exact contiguous verbatim substring from the input; do not use ellipses and do not paraphrase. Mark subjective or vague wording such as modern, simple, ASAP, and quickly as Unclear. Draft 5 to 7 short, polite, copy-ready client questions. Label every question Blocker or Clarifier. Only mark facts Confirmed when the client explicitly states them."""
+SYSTEM_INSTRUCTION = """You compile project briefs from client text. Extract across all five categories: deliverable, feature, constraint, date, and responsibility. Never invent unstated requirements, dates, or technical specifications. For every Confirmed or Unclear item, copy exact_quote as an exact contiguous verbatim substring from the input; exact_quote MUST be the shortest minimal verbatim phrase for that specific item (typically 2-8 words, e.g., "event registration site", "4 pages (Home, Events, Schedule, Register)", "clean", "next month") and NEVER an entire multi-clause sentence that bundles unrelated vague adjectives or other items; do not use ellipses and do not paraphrase. Mark subjective or vague wording such as modern, simple, ASAP, and quickly as Unclear. Draft 5 to 7 short, polite, copy-ready client questions. Label every question Blocker or Clarifier. Only mark facts Confirmed when the client explicitly states them."""
 
 
 def get_api_keys() -> list[str]:

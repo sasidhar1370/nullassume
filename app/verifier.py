@@ -15,6 +15,16 @@ _FULFILLMENT_PATTERN = re.compile(
     r"\b(fulfillment|fulfilment|inventory|order flow|order management|pickup|shipping|delivery)\b",
     re.I,
 )
+_PAGE_BREAKDOWN_PATTERN = re.compile(
+    r"\b\d+[\s-]+(?:pages?|screens?)\b|\b(?:page|screen)\s+(?:list|breakdown|count)\b",
+    re.I,
+)
+
+
+def _is_page_breakdown_item(item: ExtractedItem) -> bool:
+    return item.category != "responsibility" and bool(
+        _PAGE_BREAKDOWN_PATTERN.search(f"{item.title} {item.summary} {item.exact_quote or ''}")
+    )
 
 
 def _has_confirmed_gateway(raw_text: str, items: list[ExtractedItem]) -> bool:
@@ -89,9 +99,21 @@ def _question_topic(value: str) -> str | None:
         ("pages", ("pages", "screens", "deliverables", "scope breakdown", "what is included")),
         ("responsibilities", ("content", "copy", "images", "logo", "hosting", "domain", "asset", "who will provide")),
         ("roles_auth", ("role", "permission", "auth", "login", "account", "member")),
-        ("visual_style", ("visual style", "reference website", "look you want", "design style")),
+        ("visual_style", (
+            "visual style", "reference website", "look you want", "design style",
+            "design elements", "clean look", "aesthetic", "look",
+            "modern", "simple", "clean",
+        )),
     )
-    return next((topic for topic, terms in topics if any(term in text for term in terms)), None)
+    exact_word_terms = {"look", "clean", "modern", "simple", "asap"}
+    for topic, terms in topics:
+        for term in terms:
+            if term in exact_word_terms:
+                if re.search(rf"\b{re.escape(term)}\b", text):
+                    return topic
+            elif term in text:
+                return topic
+    return None
 
 
 def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedItem]) -> bool:
@@ -143,7 +165,11 @@ def _brief_sections(items: list[ExtractedItem]) -> list[BriefField]:
     confirmed = [i for i in items if i.status == "Confirmed" and i.exact_quote is not None]
     groups = (
         ("overview", "Project Overview", confirmed),
-        ("deliverables", "Confirmed Deliverables & Pages", [i for i in confirmed if i.category == "deliverable"]),
+        (
+            "deliverables",
+            "Confirmed Deliverables & Pages",
+            [i for i in confirmed if i.category == "deliverable" or _is_page_breakdown_item(i)],
+        ),
         ("features", "Confirmed Features", [i for i in confirmed if i.category == "feature"]),
         ("timeline", "Timeline & Deadlines", [i for i in confirmed if i.category == "date"]),
         ("constraints", "Constraints & Budget", [i for i in confirmed if i.category == "constraint"]),
@@ -197,6 +223,10 @@ def _candidate_questions(
     raw_text: str = "",
 ) -> list[ClientQuestion]:
     gateway_confirmed = _has_confirmed_gateway(raw_text, items)
+    has_explicit_pages = any(
+        item.status == "Confirmed" and _is_page_breakdown_item(item)
+        for item in items
+    )
     questions: list[ClientQuestion] = []
     for q in supplied:
         if gateway_confirmed and re.search(r"\bpayment\s+(?:method|gateway|provider)\b", q.question, re.I):
@@ -239,7 +269,18 @@ def _candidate_questions(
                 elif item.category == "constraint" and "budget" in title:
                     question = "What budget range have you allocated for this project?"
                 elif item.category in ("deliverable", "feature"):
-                    question = "Which pages, screens, and features should be included in the project?"
+                    if has_explicit_pages:
+                        vague_hits = find_vague_terms(f"{item.exact_quote or ''} {item.summary}")
+                        if any(term in {"asap", "quickly", "soon", "next month", "fast", "urgent"} for term in vague_hits):
+                            question = "What specific target launch date or milestone deadline are you aiming for?"
+                        elif any(term in {"affordable", "cheap", "budget-friendly", "reasonable"} for term in vague_hits):
+                            question = "What budget range have you allocated for this project?"
+                        elif vague_hits:
+                            question = "What visual style, layout, or 2–3 reference websites do you have in mind?"
+                        else:
+                            continue
+                    else:
+                        question = "Which pages, screens, and features should be included in the project?"
                 else:
                     question = "What visual style or 2–3 reference websites best match the look you want?"
             questions.append(ClientQuestion(

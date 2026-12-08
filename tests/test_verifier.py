@@ -645,3 +645,53 @@ def test_questions_deduplicate_specific_date_or_timeframe_with_target_launch_dat
         if any(term in q for term in ("specific date", "timeframe", "before christmas", "launch date", "deadline", "target date"))
     ]
     assert len(deadline_questions) == 1
+
+
+def test_questions_deduplicate_visual_style_design_elements_and_reference_websites():
+    supplied = [
+        ClientQuestion(
+            id="q4", priority="Clarifier",
+            question="What specific design elements constitute a 'clean' look for you?",
+            reason="Clarify subjective visual wording.",
+        ),
+        ClientQuestion(
+            id="q7", priority="Clarifier",
+            question="What visual style or 2–3 reference websites best match the look you want?",
+            reason="Visual style is undefined.",
+        ),
+    ]
+    response = run("Can you build a clean event registration site?", questions=supplied)
+    questions = [q.question.lower() for q in response.client_questions]
+    visual_questions = [
+        q for q in questions
+        if any(term in q for term in ("design elements", "clean", "visual style", "reference website", "aesthetic"))
+    ]
+    assert len(visual_questions) == 1
+
+
+def test_explicit_page_list_populates_deliverables_and_suppresses_which_pages_question():
+    raw = (
+        "Can you build a clean event registration site for our college tech fest next month? "
+        "We need 4 pages (Home, Events, Schedule, Register) and an admin dashboard to view signups. Budget is ₹12,000."
+    )
+    items = [
+        make_item(
+            quote="clean event registration site", category="deliverable",
+            title="Event registration site", summary="Clean event registration site", item_id="site",
+        ),
+        make_item(
+            quote="4 pages (Home, Events, Schedule, Register)", category="feature",
+            title="Page breakdown", summary="4 pages (Home, Events, Schedule, Register)", item_id="pages",
+        ),
+        make_item(
+            quote="admin dashboard to view signups", category="feature",
+            title="Admin dashboard", summary="Admin dashboard to view signups", item_id="admin",
+        ),
+    ]
+    response = run(raw, items)
+    deliverables = next(field for field in response.brief_sections if field.key == "deliverables")
+    assert deliverables.provenance == "Client Confirmed"
+    assert deliverables.value != "To be confirmed"
+    assert "4 pages" in deliverables.value
+    questions = [q.question.lower() for q in response.client_questions]
+    assert not any("which pages, screens, and features should be included" in q for q in questions)

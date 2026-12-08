@@ -705,22 +705,36 @@
         continue;
       }
 
+      // Prioritize (a) Confirmed spans over overlapping Unclear spans, and
+      // (b) shorter specific spans over wide sentence-length spans.
+      const sortedCovering = covering.slice().sort((a, b) => {
+        const statusDiff = (a.status === "Confirmed" ? 0 : 1) - (b.status === "Confirmed" ? 0 : 1);
+        if (statusDiff !== 0) return statusDiff;
+        const lenDiff = (a.span_end - a.span_start) - (b.span_end - b.span_start);
+        if (lenDiff !== 0) return lenDiff;
+        return a.span_start - b.span_start;
+      });
+      const winner = sortedCovering[0];
+      const winnerLen = winner.span_end - winner.span_start;
+      const prioritized = sortedCovering.filter(
+        (item) => item.status === winner.status && (item.span_end - item.span_start) === winnerLen
+      );
+
       const mark = document.createElement("mark");
-      const hasUnclear = covering.some((item) => item.status === "Unclear");
-      mark.className = hasUnclear ? "hl-unclear" : "hl-confirmed";
+      mark.className = winner.status === "Confirmed" ? "hl-confirmed" : "hl-unclear";
       if (options.sweep && !prefersReducedMotion()) {
         mark.classList.add("hl-sweep");
         mark.style.setProperty("--mark-delay", `${markIndex * 45}ms`);
       }
       markIndex += 1;
 
-      const coveringIds = covering.map((item) => item.id);
+      const coveringIds = prioritized.map((item) => item.id);
       mark.dataset.itemIds = coveringIds.join(",");
       mark.tabIndex = 0;
       mark.setAttribute("role", "button");
       mark.setAttribute(
         "aria-label",
-        `Evidence highlight for ${covering.map((item) => item.title).join(", ")}`
+        `Evidence highlight for ${prioritized.map((item) => item.title).join(", ")}`
       );
       mark.appendChild(document.createTextNode(slice));
 
