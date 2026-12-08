@@ -19,12 +19,59 @@ _PAGE_BREAKDOWN_PATTERN = re.compile(
     r"\b\d+[\s-]+(?:pages?|screens?)\b|\b(?:page|screen)\s+(?:list|breakdown|count)\b",
     re.I,
 )
+_RESIDUAL_VAGUE_TERMS = tuple(
+    (term, re.compile(rf"\b{re.escape(term)}\b", re.I))
+    for term in ("ASAP", "quickly", "soon", "modern", "simple", "clean", "professional",
+                 "affordable", "cheap", "user-friendly", "fast", "sleek", "world-class",
+                 "scalable", "seamless")
+)
 
 
 def _is_page_breakdown_item(item: ExtractedItem) -> bool:
     return item.category != "responsibility" and bool(
         _PAGE_BREAKDOWN_PATTERN.search(f"{item.title} {item.summary} {item.exact_quote or ''}")
     )
+
+
+def _has_named_pages(items: list[ExtractedItem]) -> bool:
+    names: set[str] = set()
+    named_page = re.compile(r"\b([a-z][a-z0-9-]*(?:\s+[a-z][a-z0-9-]*){0,2})\s+(?:pages?|screens?)\b", re.I)
+    for item in items:
+        if item.status != "Confirmed" or item.category != "deliverable":
+            continue
+        for match in named_page.finditer(item.exact_quote or ""):
+            name = _normal(match.group(1))
+            if name not in {"the", "a", "an", "number of"}:
+                names.add(name)
+    return len(names) >= 2
+
+
+def _trim_source_punctuation(raw_text: str, start: int, end: int) -> tuple[int, int, str]:
+    while end > start and raw_text[end - 1] in ",.;:":
+        end -= 1
+    return start, end, raw_text[start:end]
+
+
+def _prioritize_budget_conflict_question(questions: list[ClientQuestion], items: list[ExtractedItem]) -> list[ClientQuestion]:
+    """Ensure conflicting budget evidence produces a high-priority decision question."""
+    question_text = "The brief contains conflicting budget information. What is the one final budget for the project?"
+    for index, question in enumerate(questions):
+        if _question_topic(question.question) == "budget":
+            questions[index] = question.model_copy(update={
+                "priority": "Blocker", "question": question_text,
+                "reason": "The source contains multiple budget figures or conflicts with a free project claim.",
+            })
+            break
+    else:
+        related = next((item.id for item in items if item.status == "Unclear" and
+                        "Contradiction Guard: multiple conflicting budget figures detected" in item.verification_notes), None)
+        questions.append(ClientQuestion(
+            id=f"question-{len(questions) + 1}", priority="Blocker", question=question_text,
+            reason="The source contains multiple budget figures or conflicts with a free project claim.",
+            related_item_id=related,
+        ))
+    questions.sort(key=lambda question: 0 if question.priority == "Blocker" else 1)
+    return [question.model_copy(update={"id": f"question-{index}"}) for index, question in enumerate(questions[:7], 1)]
 
 
 def _has_confirmed_gateway(raw_text: str, items: list[ExtractedItem]) -> bool:
@@ -97,7 +144,7 @@ def _question_topic(value: str) -> str | None:
         ("payment", ("payment gateway", "payment method", "payment provider", "stripe", "razorpay", "checkout")),
         ("budget", ("budget", "cost", "price", "spend", "affordable")),
         ("pages", ("pages", "screens", "deliverables", "scope breakdown", "what is included")),
-        ("responsibilities", ("content", "copy", "images", "logo", "hosting", "domain", "asset", "who will provide")),
+        ("responsibilities", ("content", "copy", "images", "logo", "hosting", "domain", "asset", "who will provide", "product photos", "photos", "descriptions", "text", "branding assets")),
         ("roles_auth", ("role", "permission", "auth", "login", "account", "member")),
         ("visual_style", (
             "visual style", "reference website", "look you want", "design style",
@@ -121,6 +168,8 @@ def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedI
     # only when coming from a trusted structured source; summaries are excluded
     # because the claim-scope guard may have found overreach in them.
     evidence = " ".join(item.exact_quote or "" for item in confirmed_items)
+    if rule["key"] == "scope_pages" and _has_named_pages(confirmed_items):
+        return True
     if rule["key"] == "definition_of_done":
         return bool(re.search(r"\b(definition of done|deploy(?:ment)?|vercel|netlify|hosting|hosted|live on|acceptance criteria|hand[- ]?off|handover)\b", f"{raw_text} {evidence}", re.I))
     if rule["key"] == "commerce_flow" and _has_confirmed_gateway(raw_text, confirmed_items):
@@ -175,7 +224,7 @@ def _brief_sections(items: list[ExtractedItem]) -> list[BriefField]:
         ("constraints", "Constraints & Budget", [i for i in confirmed if i.category == "constraint"]),
         ("responsibilities", "Content & Responsibilities", [i for i in confirmed if i.category == "responsibility"]),
         ("definition_of_done", "Definition of Done / Launch", [
-            i for i in confirmed if re.search(r"\b(done|acceptance|hosting|host|domain|handoff|hand-off|handover|launch|deploy(?:ment)?|vercel|netlify)\b",
+            i for i in confirmed if re.search(r"\b(deployment|deploy|hosting|domain|hand[- ]?off|handover|live|launch criteria|definition of done)\b",
                           f"{i.title} {i.summary} {i.exact_quote or ''}", re.I)
         ]),
     )
@@ -412,6 +461,47 @@ def verify_candidates(
                 claim_scope_flagged += 1
         verified.append(item)
 
+    # Catch vague language omitted by an extractor, but leave any phrase already
+    # covered by a verified item span to that item's existing status and notes.
+    for label, pattern in _RESIDUAL_VAGUE_TERMS:
+        for match in pattern.finditer(raw_text):
+            if any(item.span_start is not None and match.start() < item.span_end and item.span_start < match.end()
+                   for item in verified):
+                continue
+            category = "constraint" if label.lower() in {"affordable", "cheap"} else (
+                "date" if label.lower() in {"asap", "quickly", "soon", "fast"} else "feature"
+            )
+            verified.append(ExtractedItem(
+                id=f"item-{len(verified) + 1}", category=category,
+                title=f"Unclear wording: {label}",
+                summary=f'The source uses "{match.group(0)}" without measurable criteria.',
+                status="Unclear", exact_quote=match.group(0), span_start=match.start(), span_end=match.end(),
+                verification_notes=["Residual Vague-Term Sweep: caught unextracted ambiguous wording"],
+                needs_human_review=True, provenance="To be confirmed",
+            ))
+            vague_downgraded += 1
+
+    # A numeric budget and a distinct numeric amount, or an amount plus a free
+    # claim, cannot both be true. Preserve their source spans but mark both open.
+    budget_items = [i for i in verified if i.status == "Confirmed" and i.category == "constraint"
+                    and i.exact_quote and re.search(r"(?:₹|\$|\bINR\b|\bRs\.?\s*)\s*\d", i.exact_quote, re.I)]
+    numeric_budget_values = set()
+    for item in budget_items:
+        value_match = re.search(r"\d[\d,]*(?:\.\d+)?\s*[kK]?", item.exact_quote or "")
+        if value_match:
+            value = value_match.group(0).replace(",", "").strip().lower()
+            numeric_budget_values.add(float(value[:-1]) * 1000 if value.endswith("k") else float(value))
+    has_free_budget = bool(re.search(r"\b(free|zero budget|no budget)\b", raw_text, re.I))
+    budget_conflict = len(numeric_budget_values) >= 2 or (bool(numeric_budget_values) and has_free_budget)
+    if budget_conflict:
+        for index, item in enumerate(verified):
+            if item in budget_items:
+                verified[index] = item.model_copy(update={
+                    "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
+                    "verification_notes": [*item.verification_notes,
+                        "Contradiction Guard: multiple conflicting budget figures detected"],
+                })
+
     # Multiple lexicon hits can describe the same exact source span; keep one card.
     unique_spans: set[tuple[str, int, int]] = set()
     deduplicated: list[ExtractedItem] = []
@@ -434,11 +524,11 @@ def verify_candidates(
         if _rule_is_settled(rule, raw_text, confirmed) or _already_represented(rule, verified):
             continue
         title, summary = rule["title"], rule["summary"]
-        if rule["key"] == "scope_pages" and any(
+        if rule["key"] == "scope_pages" and (_has_named_pages(verified) or any(
             item.status == "Confirmed" and item.category == "deliverable"
             and re.search(r"\b\d+\b.{0,30}\b(pages?|screens?)\b", item.exact_quote or "", re.I)
             for item in verified
-        ):
+        )):
             title = "Specific page names and content breakdown"
             summary = "Confirm the name and content of each required page or screen."
         elif rule["key"] == "commerce_flow" and _has_confirmed_gateway(raw_text, confirmed):
@@ -453,6 +543,8 @@ def verify_candidates(
         gaps.append(gap)
 
     compiled_questions = _candidate_questions(questions, verified, raw_text=raw_text)
+    if budget_conflict:
+        compiled_questions = _prioritize_budget_conflict_question(compiled_questions, verified)
     stats = VerificationStats(
         total_candidates=len(verified),
         confirmed_count=sum(i.status == "Confirmed" for i in verified),

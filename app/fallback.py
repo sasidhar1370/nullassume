@@ -83,6 +83,13 @@ def _item(category: str, title: str, summary: str, status: str, quote: str, star
     )
 
 
+def _clean_span(raw_text: str, start: int, end: int) -> tuple[str, int]:
+    """Drop sentence punctuation from an extracted quote while preserving source offsets."""
+    while end > start and raw_text[end - 1] in ",.;:":
+        end -= 1
+    return raw_text[start:end], end
+
+
 def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured"):
     """Extract only explicit counts, dates, budgets, and quoted vague wording."""
     vague_matches: list[tuple[int, int, str, str]] = []
@@ -120,18 +127,18 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
                                 "Confirmed", quote, start, end))
 
     for match in _PAGE_COUNT.finditer(raw_text):
-        quote = match.group(0)
+        quote, end = _clean_span(raw_text, match.start(), match.end())
         candidates.append(_item("deliverable", "Explicit page count", f"The brief specifies {quote}.",
-                                "Confirmed", quote, match.start(), match.end()))
+                                "Confirmed", quote, match.start(), end))
     for pattern in (_ISO_DATE, _MONTH_DATE):
         for match in pattern.finditer(raw_text):
-            quote = match.group(0)
+            quote, end = _clean_span(raw_text, match.start(), match.end())
             candidates.append(_item("date", "Explicit calendar date", f"The brief names {quote}.",
-                                    "Confirmed", quote, match.start(), match.end()))
+                                    "Confirmed", quote, match.start(), end))
     for match in _BUDGET.finditer(raw_text):
-        quote = match.group(0)
+        quote, end = _clean_span(raw_text, match.start(), match.end())
         candidates.append(_item("constraint", "Explicit budget", f"The brief states a budget of {quote}.",
-                                "Confirmed", quote, match.start(), match.end()))
+                                "Confirmed", quote, match.start(), end))
 
     responsibility_candidates = []
     for title, pattern in _RESPONSIBILITY_PATTERNS:

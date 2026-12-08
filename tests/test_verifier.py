@@ -695,3 +695,53 @@ def test_explicit_page_list_populates_deliverables_and_suppresses_which_pages_qu
     assert "4 pages" in deliverables.value
     questions = [q.question.lower() for q in response.client_questions]
     assert not any("which pages, screens, and features should be included" in q for q in questions)
+
+
+def test_residual_vague_sweep_catches_omitted_bakery_terms_with_exact_spans():
+    raw = "Hey! We want a simple neighborhood bakery website with online ordering and a menu page ASAP. Needs to look professional and affordable. Launch before Christmas if possible."
+    candidates = [make_item(quote="bakery website", category="deliverable", title="Bakery website", summary="A bakery website")]
+    response = run(raw, candidates)
+    for term in ("ASAP", "professional", "affordable"):
+        item = next(item for item in response.items if item.exact_quote and item.exact_quote.lower() == term.lower())
+        assert item.status == "Unclear"
+        assert item.provenance == "To be confirmed"
+        assert raw[item.span_start:item.span_end] == term
+        assert "Residual Vague-Term Sweep: caught unextracted ambiguous wording" in item.verification_notes
+    assert response.verification_stats.vague_terms_downgraded >= 3
+    assert any("budget range" in q.question.lower() for q in response.client_questions)
+
+
+def test_conflicting_budgets_are_downgraded_and_punctuation_is_trimmed():
+    raw = "The project can be free, or ₹5,000, or ₹25,000."
+    response = analyze_with_fallback(raw)
+    budgets = [item for item in response.items if item.title == "Explicit budget"]
+    assert [item.exact_quote for item in budgets] == ["₹5,000", "₹25,000"]
+    assert all(item.status == "Unclear" for item in budgets)
+    assert all(raw[item.span_start:item.span_end] == item.exact_quote for item in budgets)
+    assert all("Contradiction Guard: multiple conflicting budget figures detected" in item.verification_notes for item in budgets)
+    assert any(q.priority == "Blocker" and "one final budget" in q.question for q in response.client_questions)
+
+
+def test_named_pages_suppress_scope_gap_and_launch_date_stays_out_of_done_section():
+    raw = "Build a site with these pages:\n- Home page\n- Services page\nTarget launch date: June 20."
+    candidates = [
+        make_item(quote="Home page", category="deliverable", title="Home page", summary="Home page", item_id="home"),
+        make_item(quote="Services page", category="deliverable", title="Services page", summary="Services page", item_id="services"),
+        make_item(quote="June 20", category="date", title="Target launch date", summary="Target launch date June 20", item_id="date"),
+    ]
+    response = run(raw, candidates)
+    assert not any("Dependency Rule: scope_pages" in item.verification_notes for item in response.items)
+    done = next(section for section in response.brief_sections if section.key == "definition_of_done")
+    assert done.value == "To be confirmed"
+    assert done.provenance == "To be confirmed"
+
+
+def test_content_question_dedup_groups_photos_descriptions_and_brand_assets():
+    questions = [
+        ClientQuestion(id="q1", priority="Clarifier", question="Who will provide the product photos and descriptions?", reason="Assets."),
+        ClientQuestion(id="q2", priority="Blocker", question="Who supplies the text, images, and branding assets?", reason="Ownership."),
+    ]
+    response = run("Build a website.", questions=questions)
+    responsibility_questions = [q for q in response.client_questions if "who will provide" in q.question.lower() or "who supplies" in q.question.lower()]
+    assert len(responsibility_questions) == 1
+    assert responsibility_questions[0].priority == "Blocker"
