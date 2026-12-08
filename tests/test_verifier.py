@@ -148,6 +148,14 @@ def test_page_modifiers_and_ordinal_date_typo_extract_exact_spans():
     assert raw[date.span_start:date.span_end] == date.exact_quote
 
 
+def test_confirmed_ordinal_date_does_not_create_missing_deadline():
+    raw = "Build me a website with at most 2 redirected pages with in 31th of december"
+    response = analyze_with_fallback(raw)
+    assert any(item.status == "Confirmed" and item.category == "date" and item.exact_quote == "31th of december" for item in response.items)
+    assert not any(item.status == "Missing" and "Dependency Rule: concrete_deadline" in item.verification_notes for item in response.items)
+    assert any(item.status == "Missing" and item.title == "Specific page names and content breakdown" for item in response.items)
+
+
 def test_not_found_fallback_error_preserves_primary_error_class(monkeypatch):
     class ServiceUnavailable(Exception):
         code = 503
@@ -329,6 +337,36 @@ def test_model_failover_on_503_uses_next_model(monkeypatch):
     assert used_models == ["primary-model", "backup-one"]
     assert response.mode == "gemini_verified"
     assert response.model_used == "backup-one"
+
+
+def test_primary_503_fails_over_to_stable_free_tier_model(monkeypatch):
+    seen = []
+    payload = '{"items":[],"client_questions":[]}'
+
+    class InternalServerError(Exception):
+        code = 503
+
+    class Interactions:
+        def create(self, **kwargs):
+            seen.append((kwargs["model"], kwargs.get("generation_config", {}).get("thinking_level")))
+            if kwargs["model"] == "gemini-4-hydrogen":
+                raise InternalServerError("UNAVAILABLE")
+            return types.SimpleNamespace(output_text=payload)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            self.interactions = Interactions()
+
+    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["key"])
+    monkeypatch.setattr(extractor, "gemini_model_name", lambda: "gemini-4-hydrogen")
+    monkeypatch.delenv("GEMINI_FALLBACK_MODELS", raising=False)
+    fake_google = types.ModuleType("google")
+    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    response = extractor.analyze_with_gemini("Please build a website for the studio.")
+    assert seen == [("gemini-4-hydrogen", "low"), ("gemini-3.8-flash", "low")]
+    assert response.mode == "gemini_verified"
+    assert response.model_used == "gemini-3.8-flash"
 
 
 def test_multi_item_brief_section_uses_clean_lines():

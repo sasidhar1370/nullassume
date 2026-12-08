@@ -314,11 +314,23 @@ def verify_candidates(
     confirmed = [item for item in verified if item.status == "Confirmed"]
     gaps: list[ExtractedItem] = []
     for rule in DEPENDENCY_RULES:
+        if rule["key"] == "concrete_deadline" and any(
+            item.status == "Confirmed" and item.category == "date" for item in verified
+        ):
+            continue
         if _rule_is_settled(rule, raw_text, confirmed) or _already_represented(rule, verified):
             continue
+        title, summary = rule["title"], rule["summary"]
+        if rule["key"] == "scope_pages" and any(
+            item.status == "Confirmed" and item.category == "deliverable"
+            and re.search(r"\b\d+\b.{0,30}\b(pages?|screens?)\b", item.exact_quote or "", re.I)
+            for item in verified
+        ):
+            title = "Specific page names and content breakdown"
+            summary = "Confirm the name and content of each required page or screen."
         gap = ExtractedItem(
-            id=f"item-{len(verified) + 1}", category=rule["category"], title=rule["title"],
-            summary=rule["summary"], status="Missing", exact_quote=None,
+            id=f"item-{len(verified) + 1}", category=rule["category"], title=title,
+            summary=summary, status="Missing", exact_quote=None,
             verification_notes=[f"Dependency Rule: {rule['key']}"], needs_human_review=False,
             provenance="To be confirmed",
         )
