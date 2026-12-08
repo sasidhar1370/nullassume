@@ -38,7 +38,7 @@ DEPENDENCY_RULES = (
         "category": "deliverable", "priority": "Blocker",
         "question": "Which pages, screens, and deliverables are included in the project?",
         "reason": "The delivery scope needs a concrete breakdown before work can be estimated.",
-        "required": (re.compile(r"\b\d+\s+(?:pages?|screens?)\b|\b(?:page|screen)\s+(?:list|breakdown|count)\b", re.I),),
+        "required": (re.compile(r"\b\d+[\s-]+(?:pages?|screens?)\b|\b(?:page|screen)\s+(?:list|breakdown|count)\b", re.I),),
     },
     {
         "key": "content_ownership", "title": "Content and brand asset ownership",
@@ -46,7 +46,7 @@ DEPENDENCY_RULES = (
         "category": "responsibility", "priority": "Blocker",
         "question": "Who will provide the copy, images, logo, and other brand assets?",
         "reason": "Content and brand assets affect both the schedule and the work required.",
-        "required": (re.compile(r"\b(?:provid(?:e|es|ed|ing)|suppl(?:y|ies)|deliver|send|create|write|own|responsible for)\b.{0,70}\b(content|copy|text|images?|photos?|logos?|branding|brand assets?)\b|\b(content|copy|text|images?|photos?|logos?|branding|brand assets?)\b.{0,70}\b(?:provid(?:e|es|ed|ing)|suppl(?:y|ies)|deliver|send|create|write|own|responsible for)\b", re.I),),
+        "required": (re.compile(r"\b(?:provid(?:e|es|ed|ing)|suppl(?:y|ies|ied|ying)|deliver(?:ed|s|ing)?|sen(?:d|ds|t|ding)|create|write|own(?:s|ed)?|responsible for)\b.{0,70}\b(content|copy|text|images?|photos?|logos?|branding|brand assets?)\b|\b(content|copy|text|images?|photos?|logos?|branding|brand assets?)\b.{0,70}\b(?:provid(?:e|es|ed|ing)|suppl(?:y|ies|ied|ying)|deliver(?:ed|s|ing)?|sen(?:d|ds|t|ding)|create|write|own(?:s|ed)?|responsible for)\b", re.I),),
     },
     {
         "key": "concrete_deadline", "title": "Concrete target date and milestones",
@@ -87,7 +87,7 @@ DEPENDENCY_RULES = (
         "category": "feature", "priority": "Blocker",
         "question": "Who will use the portal, what permissions should each role have, and what data needs managing or exporting?",
         "reason": "Registration and admin portals need clear access and data-management rules.",
-        "trigger": re.compile(r"\b(login|portal|dashboard|admin|register|registration|account|member|auth(?:entication)?)\b", re.I),
+        "trigger": re.compile(r"\b(login|portals?(?!folio)|dashboard|admin|register|registration|(?:user|member|customer|student|attendee)\s+accounts?|create\s+(?:an?\s+)?account|account\s+(?:login|portal|creation|registration|management|settings)|member|auth(?:entication)?)\b", re.I),
         "required": (
             re.compile(r"\b(user roles?|administrator role|admin role|organizer role|attendee role)\b", re.I),
             re.compile(r"\b(permissions?|access levels?)\b", re.I),

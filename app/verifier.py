@@ -10,6 +10,22 @@ from app.schemas import AnalyzeResponse, BriefField, ClientQuestion, ChecklistIt
 
 Mode = Literal["gemini_verified", "rule_fallback"]
 
+_GATEWAY_PATTERN = re.compile(r"\b(stripe|razorpay|paypal|square|upi)\b", re.I)
+_FULFILLMENT_PATTERN = re.compile(
+    r"\b(fulfillment|fulfilment|inventory|order flow|order management|pickup|shipping|delivery)\b",
+    re.I,
+)
+
+
+def _has_confirmed_gateway(raw_text: str, items: list[ExtractedItem]) -> bool:
+    if _GATEWAY_PATTERN.search(raw_text):
+        return True
+    return any(
+        item.status == "Confirmed"
+        and _GATEWAY_PATTERN.search(f"{item.title} {item.summary} {item.exact_quote or ''}")
+        for item in items
+    )
+
 
 def verify_span(raw_text: str, exact_quote: str | None) -> tuple[int | None, int | None, str | None]:
     """Return the exact source span for a contiguous quote, or three Nones.
@@ -63,7 +79,11 @@ def _question_topic(value: str) -> str | None:
     """Map common paraphrases to a stable client-decision topic."""
     text = _normal(value)
     topics = (
-        ("deadline", ("deadline", "launch date", "target date", "milestone", "timeline", "when will", "when should")),
+        ("deadline", (
+            "deadline", "launch date", "target date", "milestone", "timeline",
+            "specific date", "timeframe", "before christmas", "asap",
+            "when will", "when should",
+        )),
         ("payment", ("payment gateway", "payment method", "payment provider", "stripe", "razorpay", "checkout")),
         ("budget", ("budget", "cost", "price", "spend", "affordable")),
         ("pages", ("pages", "screens", "deliverables", "scope breakdown", "what is included")),
@@ -81,9 +101,9 @@ def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedI
     evidence = " ".join(item.exact_quote or "" for item in confirmed_items)
     if rule["key"] == "definition_of_done":
         return bool(re.search(r"\b(definition of done|deploy(?:ment)?|vercel|netlify|hosting|hosted|live on|acceptance criteria|hand[- ]?off|handover)\b", f"{raw_text} {evidence}", re.I))
-    if rule["key"] == "commerce_flow" and re.search(r"\b(stripe|razorpay|paypal|square|upi)\b", raw_text, re.I):
+    if rule["key"] == "commerce_flow" and _has_confirmed_gateway(raw_text, confirmed_items):
         # Gateway is settled; retain the commerce gap if order handling is still open.
-        return bool(re.search(r"\b(fulfillment|fulfilment|inventory|order flow|order management|pickup|delivery)\b", raw_text, re.I))
+        return bool(_FULFILLMENT_PATTERN.search(f"{raw_text} {evidence}"))
     if rule.get("trigger") and not rule["trigger"].search(raw_text):
         return True
     requirements = rule.get("required")
@@ -171,16 +191,35 @@ def _checklist(items: list[ExtractedItem], gaps: list[ExtractedItem]) -> list[Ch
     return rows
 
 
-def _candidate_questions(supplied: list[ClientQuestion], items: list[ExtractedItem]) -> list[ClientQuestion]:
-    questions = list(supplied)
+def _candidate_questions(
+    supplied: list[ClientQuestion],
+    items: list[ExtractedItem],
+    raw_text: str = "",
+) -> list[ClientQuestion]:
+    gateway_confirmed = _has_confirmed_gateway(raw_text, items)
+    questions: list[ClientQuestion] = []
+    for q in supplied:
+        if gateway_confirmed and re.search(r"\bpayment\s+(?:method|gateway|provider)\b", q.question, re.I):
+            if _FULFILLMENT_PATTERN.search(q.question):
+                questions.append(q.model_copy(update={
+                    "question": "How will order fulfillment, shipping or pickup, and inventory be handled?",
+                    "reason": "Online orders need a defined fulfillment, shipping or pickup, and inventory workflow.",
+                }))
+            continue
+        questions.append(q)
     for item in items:
         if item.status not in ("Missing", "Unclear"):
             continue
         rule = next((r for r in DEPENDENCY_RULES if f"Dependency Rule: {r['key']}" in item.verification_notes), None)
         if rule:
+            question_text = rule["question"]
+            reason_text = rule["reason"]
+            if rule["key"] == "commerce_flow" and gateway_confirmed:
+                question_text = "How will order fulfillment, shipping or pickup, and inventory be handled?"
+                reason_text = "Online orders need a defined fulfillment, shipping or pickup, and inventory workflow."
             questions.append(ClientQuestion(
                 id=f"question-{len(questions) + 1}", priority=rule["priority"],
-                question=rule["question"], reason=rule["reason"], related_item_id=item.id,
+                question=question_text, reason=reason_text, related_item_id=item.id,
             ))
         else:
             title = item.title.lower()
@@ -361,6 +400,8 @@ def verify_candidates(
         ):
             title = "Specific page names and content breakdown"
             summary = "Confirm the name and content of each required page or screen."
+        elif rule["key"] == "commerce_flow" and _has_confirmed_gateway(raw_text, confirmed):
+            summary = "Confirm how order fulfillment, shipping or pickup, and inventory will be handled."
         gap = ExtractedItem(
             id=f"item-{len(verified) + 1}", category=rule["category"], title=title,
             summary=summary, status="Missing", exact_quote=None,
@@ -370,7 +411,7 @@ def verify_candidates(
         verified.append(gap)
         gaps.append(gap)
 
-    compiled_questions = _candidate_questions(questions, verified)
+    compiled_questions = _candidate_questions(questions, verified, raw_text=raw_text)
     stats = VerificationStats(
         total_candidates=len(verified),
         confirmed_count=sum(i.status == "Confirmed" for i in verified),

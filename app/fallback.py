@@ -8,7 +8,7 @@ from app.rules import VAGUE_TERMS
 from app.schemas import ExtractedItem
 from app.verifier import verify_candidates
 
-_PAGE_COUNT = re.compile(r"\b\d+(?:\s+\w+){0,2}\s+pages?\b|\b\d+(?:\s+\w+){0,2}\s+screens?\b", re.I)
+_PAGE_COUNT = re.compile(r"\b\d+(?:[\s-]+\w+){0,2}[\s-]+pages?\b|\b\d+(?:[\s-]+\w+){0,2}[\s-]+screens?\b", re.I)
 _ISO_DATE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
 _MONTH_DATE = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?\b|\b\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\b",
@@ -20,11 +20,58 @@ _BUDGET = re.compile(
 )
 _DELIVERABLE_PHRASES = (
     "website", "web app", "ecommerce app", "e-commerce app", "ecommerce website", "e-commerce website",
-    "landing page", "event registration site", "bakery website", "portfolio site", "portfolio website",
+    "landing page", "event registration site", "bakery website", "static portfolio", "portfolio site", "portfolio website",
     "consulting firm website", "menu page",
 )
 _FEATURE_PHRASES = ("online ordering", "admin dashboard", "user login", "contact form", "booking system", "payment integration")
-_GATEWAY_PAYMENT = re.compile(r"\b(?:razorpay|stripe|paypal|upi)\s+payments?\b", re.I)
+_GATEWAY_PAYMENT = re.compile(r"\b(?:razorpay|stripe|paypal|square|upi)\s+payments?\b", re.I)
+_RESPONSIBILITY_PATTERNS = (
+    (
+        "Content and asset ownership",
+        re.compile(
+            r"\b(?:the\s+)?(?:client|we|team|you)\s+(?:will\s+|to\s+|is\s+to\s+|are\s+to\s+)?"
+            r"(?:supply|supplies|provide|provides|deliver|delivers|send|sends|own|owns|(?:is|are)\s+responsible\s+for)\s+"
+            r"(?:all\s+)?(?:the\s+)?(?:content|copy|text|images?|photos?|logos?|branding|brand\s+assets?)"
+            r"(?:(?:\s*,\s*|\s+and\s+)(?:all\s+)?(?:the\s+)?(?:content|copy|text|images?|photos?|logos?|branding|brand\s+assets?))*",
+            re.I,
+        ),
+    ),
+    (
+        "Content and asset ownership",
+        re.compile(
+            r"\b(?:all\s+)?(?:content|copy|text|images?|photos?|logos?|branding|brand\s+assets?)"
+            r"(?:(?:\s*,\s*|\s+and\s+)(?:content|copy|text|images?|photos?|logos?|branding|brand\s+assets?))*\s+"
+            r"(?:will\s+be\s+|are\s+|is\s+)?(?:supplied|provided|delivered|sent|owned)\s+by\s+(?:the\s+)?(?:client|us|you|our\s+team)\b",
+            re.I,
+        ),
+    ),
+    (
+        "Deployment and launch handoff",
+        re.compile(
+            r"\b(?:deploys?|deployed|deploying|host(?:ed|ing)?)\s+(?:to|on|via)\s+(?:the\s+)?(?:client(?:'s|s)?\s+)?"
+            r"(?:[A-Za-z0-9._-]+\s+){0,2}(?:account|vercel|netlify|cloudflare|aws|github|hosting|server)\b",
+            re.I,
+        ),
+    ),
+    (
+        "Deployment and launch handoff",
+        re.compile(
+            r"\bclient\s+owns?\s+(?:the\s+)?(?:domain|hosting)(?:\s+and\s+(?:the\s+)?(?:domain|hosting))?\b"
+            r"|\b(?:domain|hosting)(?:\s+and\s+(?:domain|hosting))?\s+(?:is|are)?\s*owned\s+by\s+(?:the\s+)?client\b"
+            r"|\b(?:launch\s+)?hand[- ]?off(?:\s+(?:to|via)\s+(?:the\s+)?[A-Za-z0-9._-]+(?:\s+[A-Za-z0-9._-]+){0,3})?\b",
+            re.I,
+        ),
+    ),
+    (
+        "Definition of done",
+        re.compile(
+            r"\b(?:definition\s+of\s+done|acceptance\s+criteria|completion\s+criteria)"
+            r"(?:\s*(?:is|are|:|-)\s*[^.;?\n]+|\s+(?:agreed|confirmed|signed off))\b"
+            r"|\bdone\s+(?:when|means)\s+[^.;?\n]+\b",
+            re.I,
+        ),
+    ),
+)
 
 
 def _item(category: str, title: str, summary: str, status: str, quote: str, start: int, end: int) -> ExtractedItem:
@@ -85,6 +132,19 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
         quote = match.group(0)
         candidates.append(_item("constraint", "Explicit budget", f"The brief states a budget of {quote}.",
                                 "Confirmed", quote, match.start(), match.end()))
+
+    responsibility_candidates = []
+    for title, pattern in _RESPONSIBILITY_PATTERNS:
+        for match in pattern.finditer(raw_text):
+            responsibility_candidates.append((match.start(), match.end(), title, match.group(0)))
+    responsibility_candidates.sort(key=lambda row: (row[0], -(row[1] - row[0])))
+    accepted_responsibility_spans: list[tuple[int, int]] = []
+    for start, end, title, quote in responsibility_candidates:
+        if any(start < old_end and old_start < end for old_start, old_end in accepted_responsibility_spans):
+            continue
+        accepted_responsibility_spans.append((start, end))
+        candidates.append(_item("responsibility", title, f"The brief specifies {quote}.",
+                                "Confirmed", quote, start, end))
 
     candidates.sort(key=lambda item: (item.span_start if item.span_start is not None else len(raw_text), item.title))
     candidates = [candidate.model_copy(update={"id": f"item-{i}"}) for i, candidate in enumerate(candidates, 1)]

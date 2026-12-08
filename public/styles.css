@@ -750,6 +750,13 @@ body {
   border-color: var(--confirmed-border);
 }
 
+.btn-primary.is-copied,
+.btn-primary.is-copied:hover:not(:disabled) {
+  background: #15803d;
+  border-color: #15803d;
+  color: #ffffff !important;
+}
+
 .copy-check-svg {
   width: 14px;
   height: 14px;

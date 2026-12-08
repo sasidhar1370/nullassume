@@ -578,3 +578,70 @@ def test_samples_health_and_placeholder_smoke():
     assert "BriefReady — Zero-Assumption Project Brief Compiler" in home.text
     assert "/styles.css" in home.text
     assert "/app.js" in home.text
+
+
+def test_offline_complete_static_portfolio_spec_has_zero_missing_and_populated_sections():
+    raw = (
+        "Build a 3-page static portfolio website (Home, Work, Contact). "
+        "Client will supply all text, logo, and images. Launch date is June 10. "
+        "Deploys to client's Vercel account, and definition of done is all 3 pages live on the custom domain."
+    )
+    response = analyze_with_fallback(raw)
+    assert response.verification_stats.missing_count == 0
+    assert response.verification_stats.unclear_count == 0
+    assert not any(item.status == "Missing" for item in response.items)
+    assert not any("portal" in item.title.lower() for item in response.items)
+    sections = {field.key: field for field in response.brief_sections}
+    assert sections["definition_of_done"].value != "To be confirmed"
+    assert sections["definition_of_done"].provenance == "Client Confirmed"
+    assert sections["responsibilities"].value != "To be confirmed"
+    assert sections["responsibilities"].provenance == "Client Confirmed"
+    for item in response.items:
+        if item.exact_quote is not None:
+            assert raw[item.span_start:item.span_end] == item.exact_quote
+
+
+def test_razorpay_payments_suppresses_payment_gateway_question():
+    raw = "Build an e-commerce app with Razorpay payments."
+    response = analyze_with_fallback(raw)
+    questions = [q.question.lower() for q in response.client_questions]
+    assert not any("which payment method or gateway" in q for q in questions)
+    assert any("fulfillment" in q and "inventory" in q for q in questions)
+
+    supplied = [
+        ClientQuestion(
+            id="q1", priority="Blocker",
+            question="Which payment method or gateway should customers use?",
+            reason="Payments.",
+        ),
+    ]
+    live_like = run(
+        raw,
+        [make_item(quote="Razorpay payments", category="feature", title="Razorpay payments", summary="Razorpay payments")],
+        questions=supplied,
+    )
+    live_questions = [q.question.lower() for q in live_like.client_questions]
+    assert not any("which payment method or gateway" in q for q in live_questions)
+    assert any("fulfillment" in q and "inventory" in q for q in live_questions)
+
+
+def test_questions_deduplicate_specific_date_or_timeframe_with_target_launch_date():
+    supplied = [
+        ClientQuestion(
+            id="q1", priority="Clarifier",
+            question="What specific date or timeframe do you mean by 'before Christmas'?",
+            reason="Clarify vague deadline.",
+        ),
+        ClientQuestion(
+            id="q5", priority="Blocker",
+            question="What is the specific target launch date, and are there milestone dates?",
+            reason="A concrete schedule is needed.",
+        ),
+    ]
+    response = run("Neighborhood bakery website launch before Christmas ASAP.", questions=supplied)
+    questions = [q.question.lower() for q in response.client_questions]
+    deadline_questions = [
+        q for q in questions
+        if any(term in q for term in ("specific date", "timeframe", "before christmas", "launch date", "deadline", "target date"))
+    ]
+    assert len(deadline_questions) == 1
