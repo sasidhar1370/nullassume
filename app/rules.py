@@ -36,6 +36,10 @@ _NEGATION_CUE = re.compile(
     r"\b(?:no|not|do\s+not|don['’]t|without|exclude|excluding|skip|no\s+need\s+for)\b",
     re.I,
 )
+_NEGATION_IDIOMS = re.compile(
+    r"\b(?:do\s+not|don['’]t)\s+hesitate\b|\bno\s+worries\b|\bno\s+later\s+than\b|\bnot\s+sure\b|\bno\s+problem\b|\bnot\s+only\b",
+    re.I,
+)
 _COUNT_HEDGE_PATTERNS = (
     ("around", re.compile(r"\baround\b.{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
     ("about", re.compile(r"\babout\b.{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
@@ -62,7 +66,7 @@ def is_negated_span(text: str, start: int, end: int) -> bool:
     clause_start = 0
     for boundary in _CLAUSE_BOUNDARY.finditer(text, 0, start):
         clause_start = boundary.end()
-    prefix = text[clause_start:start]
+    prefix = _NEGATION_IDIOMS.sub(" ", text[clause_start:start])
     return bool(_NEGATION_CUE.search(prefix))
 
 
@@ -71,7 +75,8 @@ def is_negated_inclusive(text: str, start: int, end: int) -> bool:
     clause_start = 0
     for boundary in _CLAUSE_BOUNDARY.finditer(text, 0, start):
         clause_start = boundary.end()
-    return bool(_NEGATION_CUE.search(text[clause_start:end]))
+    span_text = _NEGATION_IDIOMS.sub(" ", text[clause_start:end])
+    return bool(_NEGATION_CUE.search(span_text))
 
 
 def has_unnegated_match(text: str, pattern: re.Pattern[str]) -> bool:

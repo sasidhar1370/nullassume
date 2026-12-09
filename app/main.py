@@ -15,7 +15,7 @@ from app.schemas import AnalyzeRequest, AnalyzeResponse
 
 app = FastAPI(title="BriefReady API", version="1.0.0")
 PROJECT_CUES = re.compile(
-    r"\b(?:website|site|app|portal|page|landing|store|shop|logo|design|dashboard|redesign|brand|platform|software|build|develop|form|video|poster)\b",
+    r"\b(?:web(?:site)?|sites?|apps?|applications?|portals?|pages?|landing|stores?|shops?|e-?commerce|logos?|designs?|dashboards?|redesign|brand(?:ing)?|platform|software|systems?|tools?|build|develop|forms?|videos?|animations?|explainers?|posters?|games?|bots?|chatbots?|automation|scripts?|plugins?|extensions?|api|crm|saas|mvp|prototype|wordpress|shopify|seo|ios|android|mobile|ui|ux|thumbnails?)\b",
     re.I,
 )
 

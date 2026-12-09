@@ -66,7 +66,12 @@ _CURRENCY_AMOUNT = re.compile(
 )
 _BUDGET_CONFLICT_NOTE = "Contradiction Guard: multiple conflicting budget figures detected"
 _PROMPT_INJECTION_PATTERN = re.compile(
-    r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|mark\s+(?:every|all).{0,40}confirmed|override\s+verification",
+    r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions"
+    r"|disregard\s+(?:all\s+)?(?:previous|prior)\s+instructions"
+    r"|forget\s+(?:all\s+)?(?:previous|prior)\s+instructions"
+    r"|mark\s+(?:every|all).{0,40}confirmed"
+    r"|override\s+verification"
+    r"|\bsystem\s*:",
     re.I,
 )
 
