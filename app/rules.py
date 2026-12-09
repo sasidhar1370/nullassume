@@ -16,7 +16,7 @@ VAGUE_TERM_LABELS = (
     "few pages", "small site", "intuitive", "beautiful", "elegant", "robust", "scalable",
     "high-quality", "seamless", "engaging", "innovative", "lightweight", "flexible",
     "appropriate", "as soon as possible", "soon as possible", "a lot", "many", "several",
-    "various", "a couple of weeks", "a few weeks", "a few days",
+    "various", "a couple of weeks", "a few weeks", "a few days", "before christmas", "if possible",
 )
 VAGUE_TERMS = tuple((label, _term_pattern(label)) for label in VAGUE_TERM_LABELS)
 
@@ -33,7 +33,7 @@ CLAIM_SCOPE_TERMS = tuple((label, _term_pattern(label)) for label in CLAIM_SCOPE
 
 _CLAUSE_BOUNDARY = re.compile(
     r"[.!?;:\n]+|\b(?:but|however|although)\b"
-    r"|,\s*(?=(?:we|i|you|they|our\s+team|the\s+client)\s+(?:need|want|would\s+like|require|prefer|expect|will|are\s+looking)\b|(?:just\s+|please\s+)?(?:build|create|make|design|develop|include|add)\b)",
+    r"|,\s*(?=(?:we|i|you|they|our\s+team|the\s+client)\s+(?:need|want|would\s+like|require|prefer|expect|will|are\s+looking)\b|(?:just|please)\s+(?:build|create|make|design|develop|include|add)\b)",
     re.I,
 )
 _WINDOW_BOUNDARY = re.compile(r"(?<!\bapprox)(?<!\bRs)\.[.!?;:\n]*|[!?;:\n]+|(?<!\d),|,(?!\d)", re.I)
@@ -100,9 +100,55 @@ def clause_window(text: str, start: int, end: int, radius: int = 25) -> str:
     return text[left:right]
 
 
+_PREFIX_HEDGE = re.compile(
+    r"\b(around|about|roughly|approx(?:imately)?\.?|maybe)\s*(?:(?:₹|\$|€|£|Rs\.?|INR|USD|EUR|GBP)\s*)?$",
+    re.I,
+)
+_INNER_PREFIX_HEDGE = re.compile(
+    r"\b(around|about|roughly|approx(?:imately)?\.?|maybe)\s+(?:(?:₹|\$|€|£|Rs\.?|INR|USD|EUR|GBP)\s*)?\d",
+    re.I,
+)
+_SUFFIX_HEDGE = re.compile(r"^\s*(?:or\s+so\b|[- ]?ish\b)", re.I)
+_INNER_SUFFIX_HEDGE = re.compile(
+    r"\b\d+(?:[.,]\d+)?(?:\s+\w+){0,2}\s+or\s+so\b|\b\d+(?:[.,]\d+)?\s*[- ]?ish\b",
+    re.I,
+)
+
+
 def find_count_hedges(text: str) -> list[str]:
     """Find approximation qualifiers attached to nearby numeric counts."""
     return [label for label, pattern in _COUNT_HEDGE_PATTERNS if pattern.search(text)]
+
+
+def _normalize_hedge_label(raw: str) -> str:
+    cleaned = raw.lower().rstrip(".")
+    return "approx" if cleaned.startswith("approx") else cleaned
+
+
+def find_span_count_hedges(text: str, start: int, end: int) -> list[str]:
+    """Detect approximation hedges directly modifying the numeric span [start:end]."""
+    left_limit = max(0, start - 20)
+    left = left_limit
+    for boundary in _WINDOW_BOUNDARY.finditer(text, left_limit, start):
+        left = boundary.end()
+    prefix = text[left:start]
+
+    right_limit = min(len(text), end + 15)
+    right_match = _WINDOW_BOUNDARY.search(text, end, right_limit)
+    right = right_match.start() if right_match else right_limit
+    suffix = text[end:right]
+
+    span_text = text[start:end]
+    hedges: list[str] = []
+    for match in (_PREFIX_HEDGE.search(prefix), _INNER_PREFIX_HEDGE.search(span_text)):
+        if match:
+            hedges.append(_normalize_hedge_label(match.group(1)))
+    suffix_match = _SUFFIX_HEDGE.search(suffix)
+    if suffix_match:
+        hedges.append("or so" if "or" in suffix_match.group(0).lower() else "ish")
+    for inner_match in _INNER_SUFFIX_HEDGE.finditer(span_text):
+        hedges.append("or so" if "or" in inner_match.group(0).lower() else "ish")
+    return list(dict.fromkeys(hedges))
 
 DEPENDENCY_RULES = (
     {
@@ -148,7 +194,7 @@ DEPENDENCY_RULES = (
         "category": "feature", "priority": "Blocker",
         "question": "Which payment method or gateway should customers use, and how will orders and inventory be handled?",
         "reason": "Online sales need a defined payment and fulfillment flow.",
-        "trigger": re.compile(r"\b(order|ordering|e-?commerce|shop|store|cart|payment|bakery|checkout|sell)\b", re.I),
+        "trigger": re.compile(r"\b(order|ordering|e-?commerce|shop|store|cart|payment|checkout|sell)\b", re.I),
         "required": (
             re.compile(r"\b(payment gateway|stripe|razorpay|paypal|square|upi|authorize\.net|checkout\.com)\b", re.I),
             re.compile(r"\b(fulfillment|fulfilment|inventory|order flow|order management|pickup|delivery|orders? (?:are|will be|handled|processed|sent))\b", re.I),

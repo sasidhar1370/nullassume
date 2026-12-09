@@ -1202,3 +1202,83 @@ def test_couple_of_weeks_asks_target_launch_date_not_visual_style():
     questions = [q.question.lower() for q in response.client_questions]
     assert any("target launch date" in q for q in questions)
     assert not any("visual style" in q for q in questions)
+
+
+def test_verify_span_enforces_word_boundaries():
+    assert verify_span("Build a quick website", "UI") == (None, None, None)
+
+
+def test_verify_candidates_prefers_unnegated_occurrence_for_deliverable_and_feature():
+    raw = "We don't have a website yet. Please build a website with 4 pages."
+    response = run(raw, [
+        make_item(quote="website", category="deliverable", title="Website", summary="Website with 4 pages"),
+    ])
+    website = next(item for item in response.items if item.exact_quote == "website")
+    assert website.status == "Confirmed"
+    assert website.span_start == raw.rindex("website")
+    assert raw[website.span_start:website.span_end] == "website"
+
+
+def test_about_page_does_not_trigger_false_count_hedge():
+    raw = "Include an About page and 3 other pages. Budget for About page is ₹20,000."
+    items = [
+        make_item(quote="3 other pages", category="deliverable", title="Other pages", summary="3 other pages", item_id="pages"),
+        make_item(quote="₹20,000", category="constraint", title="Budget", summary="Budget is ₹20,000", item_id="budget"),
+    ]
+    for response in (run(raw, items), analyze_with_fallback(raw)):
+        pages = next(item for item in response.items if item.exact_quote == "3 other pages")
+        budget = next(item for item in response.items if item.exact_quote == "₹20,000")
+        assert pages.status == "Confirmed"
+        assert budget.status == "Confirmed"
+
+
+def test_negated_bare_verb_list_keeps_login_and_payments_dropped():
+    raw = "We do NOT want to build a blog, add user login, or include online payments."
+    response = run(raw, [
+        make_item(quote="blog", category="feature", title="Blog", summary="Blog", item_id="blog"),
+        make_item(quote="user login", category="feature", title="User login", summary="User login", item_id="login"),
+        make_item(quote="online payments", category="feature", title="Online payments", summary="Online payments", item_id="payments"),
+    ])
+    assert not any(
+        item.category in {"deliverable", "feature"} and item.status != "Missing"
+        for item in response.items
+    )
+    assert not any(
+        item.status == "Missing" and any(key in item.verification_notes for key in (
+            "Dependency Rule: commerce_flow", "Dependency Rule: portal_roles",
+        ))
+        for item in response.items
+    )
+
+
+def test_brochure_bakery_without_online_ordering_does_not_trigger_commerce_flow():
+    raw = "4-page brochure website for our bakery (Home, Menu, About, Contact). No online ordering."
+    for response in (run(raw), analyze_with_fallback(raw)):
+        assert not any(
+            item.status == "Missing" and "Dependency Rule: commerce_flow" in item.verification_notes
+            for item in response.items
+        )
+
+
+def test_content_milestone_date_preserves_launch_date_question_when_asap_present():
+    raw = "We will send all photos by Dec 15. Build a bakery website ASAP."
+    for response in (
+        run(raw, [make_item(quote="Dec 15", category="date", title="Photos date", summary="Send all photos by Dec 15")]),
+        analyze_with_fallback(raw),
+    ):
+        assert any("target launch date" in q.question.lower() for q in response.client_questions)
+
+
+def test_neighborhood_bakery_offline_highlights_before_christmas_as_unclear():
+    raw = (
+        "Hey! We want a simple neighborhood bakery website with online ordering and a menu page ASAP. "
+        "Needs to look professional and affordable. Launch before Christmas if possible."
+    )
+    response = analyze_with_fallback(raw)
+    christmas = next(
+        item for item in response.items
+        if item.exact_quote and item.exact_quote.lower() == "before christmas"
+    )
+    assert christmas.status == "Unclear"
+    assert christmas.provenance == "To be confirmed"
+    assert raw[christmas.span_start:christmas.span_end] == christmas.exact_quote

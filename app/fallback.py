@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from app.rules import VAGUE_TERMS, clause_window, find_count_hedges, is_negated_match
+from app.rules import VAGUE_TERMS, find_span_count_hedges, is_negated_match
 from app.schemas import ExtractedItem
 from app.verifier import verify_candidates
 
@@ -134,8 +134,7 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
 
     for match in _PAGE_COUNT.finditer(raw_text):
         quote, end = _clean_span(raw_text, match.start(), match.end())
-        nearby = clause_window(raw_text, match.start(), end)
-        hedges = find_count_hedges(nearby)
+        hedges = find_span_count_hedges(raw_text, match.start(), end)
         candidate = _item(
             "deliverable", "Explicit page count", f"The brief specifies {quote}.",
             "Unclear" if hedges else "Confirmed", quote, match.start(), end,

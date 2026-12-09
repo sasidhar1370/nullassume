@@ -7,7 +7,7 @@ from typing import Literal
 
 from app.rules import (
     CLAIM_SCOPE_TERMS, DEPENDENCY_RULES, VAGUE_TERMS,
-    clause_window, find_count_hedges, has_unnegated_match, is_negated_inclusive, is_negated_match, is_negated_span,
+    clause_window, find_span_count_hedges, has_unnegated_match, is_negated_inclusive, is_negated_match, is_negated_span,
 )
 from app.schemas import AnalyzeResponse, BriefField, ClientQuestion, ChecklistItem, ExtractedItem, VerificationStats
 
@@ -27,7 +27,7 @@ _STYLE_ITEM_TERMS = re.compile(
     re.I,
 )
 _TIMELINE_ITEM_TERMS = re.compile(
-    r"\b(asap|deadline|timeline|launch|schedule|timeframe|target date|milestone|christmas|next month|soon|quickly|urgent)\b",
+    r"\b(asap|deadline|timeline|launch|schedule|timeframe|target date|milestone|christmas|before christmas|if possible|next month|soon|quickly|urgent|a couple of weeks|a few weeks|a few days)\b",
     re.I,
 )
 _DEFAULT_VISUAL_STYLE_REASON = (
@@ -59,7 +59,7 @@ _RESIDUAL_VAGUE_TERMS = tuple(
     for term in ("ASAP", "quickly", "soon", "modern", "simple", "clean", "professional",
                  "affordable", "cheap", "user-friendly", "fast", "sleek", "world-class",
                  "scalable", "seamless", "premium", "snappy", "easy to use", "reasonable",
-                 "a couple of weeks", "a few weeks", "a few days")
+                 "a couple of weeks", "a few weeks", "a few days", "before Christmas")
 )
 _CURRENCY_AMOUNT = re.compile(
     r"(?:₹|\$|€|£|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\bRs\.?\s*)\s*\d[\d,]*(?:\.\d+)?\s*[kK]?",
@@ -202,30 +202,41 @@ def _has_confirmed_gateway(raw_text: str, items: list[ExtractedItem]) -> bool:
     )
 
 
+def _find_all_spans(raw_text: str, exact_quote: str | None) -> list[tuple[int, int, str]]:
+    """Return all valid word-boundary source spans for a contiguous quote."""
+    if exact_quote is None or not exact_quote.strip() or len(exact_quote) < 2:
+        return []
+    if "..." in exact_quote or "…" in exact_quote:
+        return []
+    spans: list[tuple[int, int, str]] = []
+    quote_lower = exact_quote.lower()
+    left_is_alnum = exact_quote[0].isalnum()
+    right_is_alnum = exact_quote[-1].isalnum()
+    for match in re.finditer(re.escape(exact_quote), raw_text, re.I):
+        start, end = match.start(), match.end()
+        if end > len(raw_text):
+            continue
+        matched = raw_text[start:end]
+        # Unicode lowercasing can change length; reject any unsafe offset rather than
+        # returning a span that does not describe the source substring.
+        if matched.lower() != quote_lower:
+            continue
+        if left_is_alnum and start > 0 and raw_text[start - 1].isalnum():
+            continue
+        if right_is_alnum and end < len(raw_text) and raw_text[end].isalnum():
+            continue
+        spans.append((start, end, matched))
+    return spans
+
+
 def verify_span(raw_text: str, exact_quote: str | None) -> tuple[int | None, int | None, str | None]:
-    """Return the exact source span for a contiguous quote, or three Nones.
+    """Return the first valid word-boundary source span for a contiguous quote, or three Nones.
 
     A quote is never repaired, trimmed, or approximated. Case-insensitive matches
     return the original source casing so ``raw_text[start:end]`` is always exact.
     """
-    if exact_quote is None or not exact_quote.strip() or len(exact_quote) < 2:
-        return None, None, None
-    if "..." in exact_quote or "…" in exact_quote:
-        return None, None, None
-    start = raw_text.find(exact_quote)
-    if start < 0:
-        start = raw_text.lower().find(exact_quote.lower())
-    if start < 0:
-        return None, None, None
-    end = start + len(exact_quote)
-    if end > len(raw_text):
-        return None, None, None
-    matched = raw_text[start:end]
-    # Unicode lowercasing can change length; reject any unsafe offset rather than
-    # returning a span that does not describe the source substring.
-    if matched.lower() != exact_quote.lower():
-        return None, None, None
-    return start, end, matched
+    spans = _find_all_spans(raw_text, exact_quote)
+    return spans[0] if spans else (None, None, None)
 
 
 def find_vague_terms(text: str) -> list[str]:
@@ -299,8 +310,7 @@ def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedI
     if rule["key"] == "scope_pages":
         page_pattern = rule["required"][0]
         for match in page_pattern.finditer(raw_text):
-            nearby = clause_window(raw_text, match.start(), match.end())
-            if not is_negated_match(raw_text, match) and not find_count_hedges(nearby):
+            if not is_negated_match(raw_text, match) and not find_span_count_hedges(raw_text, match.start(), match.end()):
                 return True
         return False
     if rule.get("trigger") and not has_unnegated_match(raw_text, rule["trigger"]):
@@ -394,6 +404,25 @@ def _checklist(items: list[ExtractedItem], gaps: list[ExtractedItem]) -> list[Ch
     return rows
 
 
+def _is_confirmed_launch_date(item: ExtractedItem, raw_text: str) -> bool:
+    if item.status != "Confirmed" or item.category != "date":
+        return False
+    context = f"{item.title} {item.summary} {item.exact_quote or ''}"
+    if item.span_start is not None and item.span_end is not None:
+        context = f"{context} {clause_window(raw_text, item.span_start, item.span_end, radius=40)}"
+    has_launch_signal = bool(re.search(
+        r"\b(launch|deadline|delivery|go live|confirmed date|target date)\b",
+        context,
+        re.I,
+    ))
+    has_milestone_signal = bool(re.search(
+        r"\b(photos?|copy|content|logo|assets?|draft|review)\b",
+        context,
+        re.I,
+    ))
+    return has_launch_signal or not has_milestone_signal
+
+
 def _candidate_questions(
     supplied: list[ClientQuestion],
     items: list[ExtractedItem],
@@ -405,11 +434,26 @@ def _candidate_questions(
         for item in items
     )
     questions: list[ClientQuestion] = []
-    has_confirmed_date = any(item.status == "Confirmed" and item.category == "date" for item in items)
+    has_unclear_timeline = any(
+        item.status == "Unclear"
+        and (item.category == "date" or _TIMELINE_ITEM_TERMS.search(f"{item.title} {item.summary} {item.exact_quote or ''}"))
+        for item in items
+    )
+    launch_date_items = [item for item in items if _is_confirmed_launch_date(item, raw_text)]
+    has_confirmed_date = bool(launch_date_items)
+    has_explicit_launch_date = any(
+        re.search(
+            r"\b(launch|deadline|delivery|go live|confirmed date|target date)\b",
+            f"{item.title} {item.summary} {item.exact_quote or ''}",
+            re.I,
+        )
+        for item in launch_date_items
+    )
+    suppress_launch_questions = has_confirmed_date and (not has_unclear_timeline or has_explicit_launch_date)
     for q in supplied:
         if not q.question.strip():
             continue
-        if has_confirmed_date and _is_redundant_launch_question(q.question):
+        if suppress_launch_questions and _is_redundant_launch_question(q.question):
             continue
         if gateway_confirmed and re.search(r"\bpayment\s+(?:method|gateway|provider)\b", q.question, re.I):
             if _FULFILLMENT_PATTERN.search(q.question):
@@ -439,7 +483,7 @@ def _candidate_questions(
             related_id: str | None = item.id
             if "unclear wording" in title:
                 term = title.split(":", 1)[-1].strip()
-                if term in {"asap", "quickly", "soon", "next month", "fast", "urgent", "a couple of weeks", "a few weeks", "a few days"}:
+                if term in {"asap", "quickly", "soon", "next month", "fast", "urgent", "a couple of weeks", "a few weeks", "a few days", "before christmas", "if possible"}:
                     question = "What specific target launch date or milestone deadline are you aiming for?"
                 elif term in {"affordable", "cheap", "budget-friendly", "reasonable"}:
                     question = "What budget range have you allocated for this project?"
@@ -459,7 +503,7 @@ def _candidate_questions(
                     question = "What budget range have you allocated for this project?"
                 elif item.category in ("deliverable", "feature"):
                     if has_explicit_pages:
-                        if any(term in {"asap", "quickly", "soon", "next month", "fast", "urgent", "a couple of weeks", "a few weeks", "a few days"} for term in vague_hits):
+                        if any(term in {"asap", "quickly", "soon", "next month", "fast", "urgent", "a couple of weeks", "a few weeks", "a few days", "before christmas", "if possible"} for term in vague_hits):
                             question = "What specific target launch date or milestone deadline are you aiming for?"
                         elif any(term in {"affordable", "cheap", "budget-friendly", "reasonable"} for term in vague_hits):
                             question = "What budget range have you allocated for this project?"
@@ -487,7 +531,7 @@ def _candidate_questions(
             ))
 
     questions = [question for question in questions if question.question.strip()]
-    if has_confirmed_date:
+    if suppress_launch_questions:
         questions = [question for question in questions if not _is_redundant_launch_question(question.question)]
 
     # Deduplicate normalized questions and retain the higher priority when needed.
@@ -575,8 +619,18 @@ def verify_candidates(
     quotes_verified = quotes_rejected = vague_downgraded = 0
     verified: list[ExtractedItem] = []
     for item in items:
+        prefer_unnegated = item.category in {"deliverable", "feature"}
         if item.status == "Confirmed":
-            start, end, quote = verify_span(raw_text, item.exact_quote)
+            spans = _find_all_spans(raw_text, item.exact_quote)
+            if not spans:
+                start, end, quote = None, None, None
+            elif prefer_unnegated:
+                start, end, quote = next(
+                    ((s, e, q) for s, e, q in spans if not is_negated_inclusive(raw_text, s, e)),
+                    spans[0],
+                )
+            else:
+                start, end, quote = spans[0]
             if quote is None:
                 item = item.model_copy(update={
                     "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
@@ -593,7 +647,16 @@ def verify_candidates(
                 quotes_verified += 1
         elif item.status == "Unclear":
             if item.exact_quote is not None:
-                start, end, quote = verify_span(raw_text, item.exact_quote)
+                spans = _find_all_spans(raw_text, item.exact_quote)
+                if not spans:
+                    start, end, quote = None, None, None
+                elif prefer_unnegated:
+                    start, end, quote = next(
+                        ((s, e, q) for s, e, q in spans if not is_negated_inclusive(raw_text, s, e)),
+                        spans[0],
+                    )
+                else:
+                    start, end, quote = spans[0]
                 if quote is not None:
                     item = item.model_copy(update={"exact_quote": quote, "span_start": start, "span_end": end})
                     quotes_verified += 1
@@ -617,11 +680,10 @@ def verify_candidates(
             # Negated requirements are exclusions, not unresolved scope claims.
             continue
 
-        if item.status == "Confirmed" and item.exact_quote and re.search(r"\d", item.exact_quote):
-            count_hedges = find_count_hedges(item.exact_quote)
-            if item.span_start is not None and item.span_end is not None:
-                nearby = clause_window(raw_text, item.span_start, item.span_end)
-                count_hedges.extend(term for term in find_count_hedges(nearby) if term not in count_hedges)
+        if (item.status == "Confirmed" and item.exact_quote
+                and re.search(r"\d", item.exact_quote)
+                and item.span_start is not None and item.span_end is not None):
+            count_hedges = find_span_count_hedges(raw_text, item.span_start, item.span_end)
             if count_hedges:
                 item = item.model_copy(update={
                     "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
@@ -670,7 +732,7 @@ def verify_candidates(
                    for item in verified):
                 continue
             category = "constraint" if label.lower() in {"affordable", "cheap", "reasonable"} else (
-                "date" if label.lower() in {"asap", "quickly", "soon", "fast", "a couple of weeks", "a few weeks", "a few days"} else "feature"
+                "date" if label.lower() in {"asap", "quickly", "soon", "fast", "a couple of weeks", "a few weeks", "a few days", "before christmas", "if possible"} else "feature"
             )
             verified.append(ExtractedItem(
                 id=f"item-{len(verified) + 1}", category=category,

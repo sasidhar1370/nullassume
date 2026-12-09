@@ -665,14 +665,15 @@
     if (resp.mode === "rule_fallback") {
       clearChildren(els.fallbackNoticeStrip);
       const reason = resp.fallback_reason || "Deterministic rule-based extraction used.";
+      const lowerReason = reason.toLowerCase();
       const isManual =
-        state.forceFallback ||
-        reason.toLowerCase().includes("explicitly requested");
+        lowerReason.includes("selected by user") ||
+        lowerReason.includes("explicitly requested");
 
       const prefixText = isManual ? "Offline Fallback Mode: " : "API Fallback: ";
       const bodyText = isManual
-        ? `${reason} — running locally via Python rules without calling Gemini.`
-        : `${reason}`;
+        ? "Compiled locally via Python rules without calling Gemini."
+        : reason;
 
       els.fallbackNoticeStrip.appendChild(createEl("strong", "", prefixText));
       els.fallbackNoticeStrip.appendChild(document.createTextNode(bodyText));
