@@ -31,6 +31,50 @@ CLAIM_SCOPE_LABELS = (
 )
 CLAIM_SCOPE_TERMS = tuple((label, _term_pattern(label)) for label in CLAIM_SCOPE_LABELS)
 
+_CLAUSE_BOUNDARY = re.compile(r"[.!?;:\n]+|\b(?:but|however|although)\b", re.I)
+_NEGATION_CUE = re.compile(
+    r"\b(?:no|not|do\s+not|don['’]t|without|exclude|excluding|skip|no\s+need\s+for)\b",
+    re.I,
+)
+_COUNT_HEDGE_PATTERNS = (
+    ("around", re.compile(r"\baround\b.{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
+    ("about", re.compile(r"\babout\b.{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
+    ("roughly", re.compile(r"\broughly\b.{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
+    ("approx", re.compile(r"\bapprox(?:imately)?\.?(?=\s|$).{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
+    ("maybe", re.compile(r"\bmaybe\b.{0,25}?\b\d+(?:[.,]\d+)?\b", re.I)),
+    ("or so", re.compile(r"\b\d+(?:[.,]\d+)?\b.{0,25}?\bor\s+so\b", re.I)),
+    ("ish", re.compile(r"\b\d+(?:[.,]\d+)?\s*[- ]?ish\b", re.I)),
+)
+
+
+def is_negated_match(text: str, match: re.Match[str]) -> bool:
+    """Return whether a regex match falls under a negation cue in its clause.
+
+    Commas remain inside a clause so negation carries across coordinated lists
+    such as ``no blog, payments, or login``. Sentence and contrast boundaries
+    stop the cue from affecting later independent statements.
+    """
+    return is_negated_span(text, match.start(), match.end())
+
+
+def is_negated_span(text: str, start: int, end: int) -> bool:
+    """Return whether the text span falls under a negation cue in its clause."""
+    clause_start = 0
+    for boundary in _CLAUSE_BOUNDARY.finditer(text, 0, start):
+        clause_start = boundary.end()
+    prefix = text[clause_start:start]
+    return bool(_NEGATION_CUE.search(prefix))
+
+
+def has_unnegated_match(text: str, pattern: re.Pattern[str]) -> bool:
+    """Return whether a trigger pattern occurs outside negated clauses."""
+    return any(not is_negated_match(text, match) for match in pattern.finditer(text))
+
+
+def find_count_hedges(text: str) -> list[str]:
+    """Find approximation qualifiers attached to nearby numeric counts."""
+    return [label for label, pattern in _COUNT_HEDGE_PATTERNS if pattern.search(text)]
+
 DEPENDENCY_RULES = (
     {
         "key": "scope_pages", "title": "Exact deliverables and page or screen breakdown",

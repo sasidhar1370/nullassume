@@ -5,7 +5,10 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from app.rules import CLAIM_SCOPE_TERMS, DEPENDENCY_RULES, VAGUE_TERMS
+from app.rules import (
+    CLAIM_SCOPE_TERMS, DEPENDENCY_RULES, VAGUE_TERMS,
+    find_count_hedges, has_unnegated_match, is_negated_match, is_negated_span,
+)
 from app.schemas import AnalyzeResponse, BriefField, ClientQuestion, ChecklistItem, ExtractedItem, VerificationStats
 
 Mode = Literal["gemini_verified", "rule_fallback"]
@@ -139,7 +142,7 @@ def _is_redundant_launch_question(question: str) -> bool:
 
 
 def _has_confirmed_gateway(raw_text: str, items: list[ExtractedItem]) -> bool:
-    if _GATEWAY_PATTERN.search(raw_text):
+    if any(not is_negated_match(raw_text, match) for match in _GATEWAY_PATTERN.finditer(raw_text)):
         return True
     return any(
         item.status == "Confirmed"
@@ -240,7 +243,14 @@ def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedI
     if rule["key"] == "commerce_flow" and _has_confirmed_gateway(raw_text, confirmed_items):
         # Gateway is settled; retain the commerce gap if order handling is still open.
         return bool(_FULFILLMENT_PATTERN.search(f"{raw_text} {evidence}"))
-    if rule.get("trigger") and not rule["trigger"].search(raw_text):
+    if rule["key"] == "scope_pages":
+        page_pattern = rule["required"][0]
+        for match in page_pattern.finditer(raw_text):
+            nearby = raw_text[max(0, match.start() - 25):min(len(raw_text), match.end() + 25)]
+            if not is_negated_match(raw_text, match) and not find_count_hedges(nearby):
+                return True
+        return False
+    if rule.get("trigger") and not has_unnegated_match(raw_text, rule["trigger"]):
         return True
     requirements = rule.get("required")
     if requirements:
@@ -344,6 +354,8 @@ def _candidate_questions(
     questions: list[ClientQuestion] = []
     has_confirmed_date = any(item.status == "Confirmed" and item.category == "date" for item in items)
     for q in supplied:
+        if not q.question.strip():
+            continue
         if has_confirmed_date and _is_redundant_launch_question(q.question):
             continue
         if gateway_confirmed and re.search(r"\bpayment\s+(?:method|gateway|provider)\b", q.question, re.I):
@@ -421,6 +433,7 @@ def _candidate_questions(
                 related_item_id=related_id if "unclear wording" not in title else item.id,
             ))
 
+    questions = [question for question in questions if question.question.strip()]
     if has_confirmed_date:
         questions = [question for question in questions if not _is_redundant_launch_question(question.question)]
 
@@ -504,7 +517,7 @@ def verify_candidates(
     questions = [q.model_copy(deep=True, update={"related_item_id": old_to_new.get(q.related_item_id, q.related_item_id)})
                  for q in candidate_questions]
 
-    quotes_verified = quotes_rejected = vague_downgraded = claim_scope_flagged = 0
+    quotes_verified = quotes_rejected = vague_downgraded = 0
     verified: list[ExtractedItem] = []
     for item in items:
         if item.status == "Confirmed":
@@ -543,6 +556,24 @@ def verify_candidates(
                 "provenance": "To be confirmed",
             })
 
+        if (item.status == "Confirmed" and item.category in {"deliverable", "feature"}
+                and item.span_start is not None and item.span_end is not None
+                and is_negated_span(raw_text, item.span_start, item.span_end)):
+            # Negated requirements are exclusions, not unresolved scope claims.
+            continue
+
+        if item.status == "Confirmed" and item.exact_quote:
+            count_hedges = find_count_hedges(item.exact_quote)
+            if item.span_start is not None and item.span_end is not None:
+                nearby = raw_text[max(0, item.span_start - 25):min(len(raw_text), item.span_end + 25)]
+                count_hedges.extend(term for term in find_count_hedges(nearby) if term not in count_hedges)
+            if count_hedges:
+                item = item.model_copy(update={
+                    "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
+                    "verification_notes": [*item.verification_notes,
+                        f"Vagueness Override: flagged ambiguous count qualifier(s): {', '.join(count_hedges)}"],
+                })
+                vague_downgraded += 1
         if item.status == "Confirmed" and item.exact_quote:
             vague = list(dict.fromkeys(find_vague_terms(item.exact_quote) + find_vague_terms(item.summary)))
             if vague:
@@ -560,7 +591,6 @@ def verify_candidates(
                     "verification_notes": [*item.verification_notes,
                         f"Claim-Scope Guard: summary introduces unquoted scope term(s) ({', '.join(unquoted)}); verify client intent."],
                 })
-                claim_scope_flagged += 1
         verified.append(item)
 
     # Catch vague language omitted by an extractor, but leave any phrase already
@@ -656,7 +686,7 @@ def verify_candidates(
         quotes_verified=quotes_verified,
         quotes_rejected_or_downgraded=quotes_rejected,
         vague_terms_downgraded=vague_downgraded,
-        claim_scope_flagged=claim_scope_flagged,
+        claim_scope_flagged=sum(item.needs_human_review for item in verified),
         dependency_gaps_added=len(gaps),
     )
     return AnalyzeResponse(

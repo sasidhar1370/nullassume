@@ -835,3 +835,49 @@ def test_sleek_and_world_class_style_questions_deduplicate_by_topic():
     ]
     assert len(visual) == 1
     assert visual[0].priority == "Blocker"
+
+
+def test_negated_features_do_not_create_confirmed_items_or_conditional_gaps():
+    raw = (
+        "We want a 4-page website: Home, About, Services, Contact. "
+        "We do NOT need a blog, online payments or user login. No e-commerce. Deadline is Jan 15."
+    )
+    candidates = [
+        make_item(quote="blog", category="feature", title="Blog", summary="Blog", item_id="blog"),
+        make_item(quote="online payments", category="feature", title="Online payments", summary="Online payments", item_id="payments"),
+        make_item(quote="user login", category="feature", title="User login", summary="User login", item_id="login"),
+        make_item(quote="e-commerce", category="feature", title="E-commerce", summary="E-commerce", item_id="commerce"),
+    ]
+    for response in (run(raw, candidates), analyze_with_fallback(raw)):
+        assert not any(
+            item.status == "Confirmed" and any(term in f"{item.title} {item.exact_quote or ''}".lower()
+                                                for term in ("login", "payment", "e-commerce", "blog"))
+            for item in response.items
+        )
+        assert not any(
+            item.status == "Missing" and any(key in item.verification_notes for key in (
+                "Dependency Rule: commerce_flow", "Dependency Rule: portal_roles",
+            ))
+            for item in response.items
+        )
+        assert not any(any(word in question.question.lower() for word in ("payment", "portal", "permissions", "login"))
+                       for question in response.client_questions)
+
+
+def test_approximate_page_count_is_unclear_in_verifier_and_offline_fallback():
+    raw = "We need around 5 pages or so for this website project."
+    live_like = run(raw, [make_item(quote="5 pages", category="deliverable", title="Page count", summary="5 pages")])
+    offline = analyze_with_fallback(raw)
+    for response in (live_like, offline):
+        page_count = next(item for item in response.items if item.category == "deliverable" and item.exact_quote == "5 pages")
+        assert page_count.status == "Unclear"
+        assert page_count.provenance == "To be confirmed"
+        assert any("Vagueness Override:" in note for note in page_count.verification_notes)
+
+
+def test_empty_questions_are_filtered_and_scope_counter_matches_review_badges():
+    raw = "Build a simple website with mobile responsive layouts."
+    supplied = [ClientQuestion(id="blank", priority="Clarifier", question="  \n ", reason="Empty.")]
+    response = run(raw, [make_item(quote="Build a website", summary="Build a website with mobile responsive layouts")], supplied)
+    assert all(question.question.strip() for question in response.client_questions)
+    assert response.verification_stats.claim_scope_flagged == sum(item.needs_human_review for item in response.items)

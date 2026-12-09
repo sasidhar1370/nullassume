@@ -81,7 +81,7 @@ Never commit `.env` or paste API keys into issues, logs, or source files. The re
 
 The sample set includes a vague consulting website request, a bakery with online ordering and an incomplete launch target, and a college event portal with named pages, an admin dashboard, and an explicit budget. These examples exercise vague-term detection, dependency questions, literal extraction, and evidence spans. You can also send a custom request to `POST /api/analyze` with `force_fallback: true` to inspect the offline rules path.
 
-## Round 2 roadmap
+## Round 3 roadmap
 
 1. Client Reply Diff Loop & Printable Sign-Off Summary (v1 -> v2 Verification)
 2. Client-Ready Exports (PDF, Notion/Jira-compatible Markdown/CSV), Follow-Up Tone Presets & Client-Side PII Masking

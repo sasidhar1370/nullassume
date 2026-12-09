@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from app.rules import VAGUE_TERMS
+from app.rules import VAGUE_TERMS, find_count_hedges, is_negated_match
 from app.schemas import ExtractedItem
 from app.verifier import verify_candidates
 
@@ -114,8 +114,14 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
     for category, phrases in (("deliverable", _DELIVERABLE_PHRASES), ("feature", _FEATURE_PHRASES)):
         for phrase in phrases:
             pattern = re.compile(r"(?<!\w)" + r"\s+".join(map(re.escape, phrase.split())) + r"(?!\w)", re.I)
-            phrase_candidates.extend((m.start(), m.end(), category, m.group(0)) for m in pattern.finditer(raw_text))
-    phrase_candidates.extend((m.start(), m.end(), "feature", m.group(0)) for m in _GATEWAY_PAYMENT.finditer(raw_text))
+            phrase_candidates.extend(
+                (m.start(), m.end(), category, m.group(0))
+                for m in pattern.finditer(raw_text) if not is_negated_match(raw_text, m)
+            )
+    phrase_candidates.extend(
+        (m.start(), m.end(), "feature", m.group(0))
+        for m in _GATEWAY_PAYMENT.finditer(raw_text) if not is_negated_match(raw_text, m)
+    )
     phrase_candidates.sort(key=lambda row: (row[0], -(row[1] - row[0])))
     accepted_spans = []
     for start, end, category, quote in phrase_candidates:
@@ -128,8 +134,17 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
 
     for match in _PAGE_COUNT.finditer(raw_text):
         quote, end = _clean_span(raw_text, match.start(), match.end())
-        candidates.append(_item("deliverable", "Explicit page count", f"The brief specifies {quote}.",
-                                "Confirmed", quote, match.start(), end))
+        nearby = raw_text[max(0, match.start() - 25):min(len(raw_text), match.end() + 25)]
+        hedges = find_count_hedges(nearby)
+        candidate = _item(
+            "deliverable", "Explicit page count", f"The brief specifies {quote}.",
+            "Unclear" if hedges else "Confirmed", quote, match.start(), end,
+        )
+        if hedges:
+            candidate = candidate.model_copy(update={
+                "verification_notes": [f"Vagueness Override: flagged ambiguous count qualifier(s): {', '.join(hedges)}"],
+            })
+        candidates.append(candidate)
     for pattern in (_ISO_DATE, _MONTH_DATE):
         for match in pattern.finditer(raw_text):
             quote, end = _clean_span(raw_text, match.start(), match.end())
