@@ -9,14 +9,14 @@ def _term_pattern(term: str) -> re.Pattern[str]:
 
 
 VAGUE_TERM_LABELS = (
-    "modern", "simple", "clean", "nice", "sleek", "attractive", "professional",
+    "modern", "simple", "clean", "nice", "sleek", "attractive", "professional", "premium", "snappy",
     "polished", "quickly", "fast", "asap", "soon", "urgent", "affordable", "cheap",
-    "budget-friendly", "reasonable", "user-friendly", "easy to use", "good", "best",
+    "budget-friendly", "reasonable", "user-friendly", "easy to use",
     "basic", "standard", "etc", "and more", "similar", "something like", "next month",
     "few pages", "small site", "intuitive", "beautiful", "elegant", "robust", "scalable",
     "high-quality", "seamless", "engaging", "innovative", "lightweight", "flexible",
     "appropriate", "as soon as possible", "soon as possible", "a lot", "many", "several",
-    "some", "various",
+    "various", "a couple of weeks", "a few weeks", "a few days",
 )
 VAGUE_TERMS = tuple((label, _term_pattern(label)) for label in VAGUE_TERM_LABELS)
 
@@ -64,6 +64,14 @@ def is_negated_span(text: str, start: int, end: int) -> bool:
         clause_start = boundary.end()
     prefix = text[clause_start:start]
     return bool(_NEGATION_CUE.search(prefix))
+
+
+def is_negated_inclusive(text: str, start: int, end: int) -> bool:
+    """Detect a negation cue before or inside the quoted item span."""
+    clause_start = 0
+    for boundary in _CLAUSE_BOUNDARY.finditer(text, 0, start):
+        clause_start = boundary.end()
+    return bool(_NEGATION_CUE.search(text[clause_start:end]))
 
 
 def has_unnegated_match(text: str, pattern: re.Pattern[str]) -> bool:

@@ -21,14 +21,14 @@ Early client messages often combine vague goals (“make it modern”), loose ti
    - **Verbatim quote span verification:** confirms exact contiguous evidence and records Python Unicode codepoint offsets.
    - **Vagueness checks:** downgrades subjective wording and sweeps the original message for vague terms the extractor omitted.
    - **Contradiction guard:** identifies conflicting numeric budgets and currency alternatives.
-   - **Claim-scope guard:** flags technical scope claims that are missing from the source quote.
+   - **Claim-scope guard:** flags technical scope terms absent from the client’s message for human review (`needs_human_review`).
    - **Dependency rule engine:** surfaces missing universal decisions and context-specific gaps.
    - **Provenance locking:** distinguishes `Client Confirmed`, `To be confirmed`, and `User Edited` information.
 3. The compiler produces the brief sections, deliverables checklist, prioritized client questions, and verification statistics from verified evidence.
 
 ## Security and reliability
 
-- The extraction instructions treat the client message as source material and prohibit invented requirements; the deterministic quote and scope checks act as a verification boundary against unsupported or prompt-injected claims.
+- Deterministic quote, scope, and injection checks help filter unsupported claims; they reduce risk but do not guarantee that every unsupported or prompt-injected claim is prevented.
 - Browser-rendered user content is inserted with `textContent`, avoiding unsafe HTML interpretation.
 - Evidence highlighting converts Python codepoint offsets to JavaScript codepoint slices, keeping emoji and other supplementary Unicode characters aligned.
 - Drafts persist locally in `localStorage`; API keys remain server-side and are never returned by the health endpoint.

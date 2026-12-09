@@ -7,7 +7,7 @@ from typing import Literal
 
 from app.rules import (
     CLAIM_SCOPE_TERMS, DEPENDENCY_RULES, VAGUE_TERMS,
-    find_count_hedges, has_unnegated_match, is_negated_match, is_negated_span,
+    find_count_hedges, has_unnegated_match, is_negated_inclusive, is_negated_match, is_negated_span,
 )
 from app.schemas import AnalyzeResponse, BriefField, ClientQuestion, ChecklistItem, ExtractedItem, VerificationStats
 
@@ -65,6 +65,10 @@ _CURRENCY_AMOUNT = re.compile(
     re.I,
 )
 _BUDGET_CONFLICT_NOTE = "Contradiction Guard: multiple conflicting budget figures detected"
+_PROMPT_INJECTION_PATTERN = re.compile(
+    r"ignore\s+(?:all\s+)?(?:previous|prior)\s+instructions|mark\s+(?:every|all).{0,40}confirmed|override\s+verification",
+    re.I,
+)
 
 
 def _is_page_breakdown_item(item: ExtractedItem) -> bool:
@@ -492,7 +496,7 @@ def _candidate_questions(
     )
     present = {_normal(q.question) for q in result}
     for index, (question, priority, reason) in enumerate(generic, 1):
-        if len(result) >= 5:
+        if len(result) >= 3:
             break
         if _normal(question) not in present:
             result.append(ClientQuestion(
@@ -543,6 +547,8 @@ def verify_candidates(
                                                               "title": candidate.title.rstrip(" ;:")}))
     questions = [q.model_copy(deep=True, update={"related_item_id": old_to_new.get(q.related_item_id, q.related_item_id)})
                  for q in candidate_questions]
+    if _PROMPT_INJECTION_PATTERN.search(raw_text):
+        questions = []
 
     quotes_verified = quotes_rejected = vague_downgraded = 0
     verified: list[ExtractedItem] = []
@@ -583,9 +589,9 @@ def verify_candidates(
                 "provenance": "To be confirmed",
             })
 
-        if (item.status == "Confirmed" and item.category in {"deliverable", "feature"}
+        if (item.category in {"deliverable", "feature"}
                 and item.span_start is not None and item.span_end is not None
-                and is_negated_span(raw_text, item.span_start, item.span_end)):
+                and is_negated_inclusive(raw_text, item.span_start, item.span_end)):
             # Negated requirements are exclusions, not unresolved scope claims.
             continue
 

@@ -1,9 +1,10 @@
 """FastAPI application for BriefReady's verified project brief compiler."""
 
 import os
+import re
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -13,6 +14,10 @@ from app.samples import SAMPLES
 from app.schemas import AnalyzeRequest, AnalyzeResponse
 
 app = FastAPI(title="BriefReady API", version="1.0.0")
+PROJECT_CUES = re.compile(
+    r"\b(?:website|site|app|portal|page|landing|store|shop|logo|design|dashboard|redesign|brand|platform|software|build|develop|form|video|poster)\b",
+    re.I,
+)
 
 
 @app.exception_handler(RequestValidationError)
@@ -40,6 +45,11 @@ def get_samples() -> list[dict[str, str]]:
 
 @app.post("/api/analyze", response_model=AnalyzeResponse)
 def analyze_brief(request: AnalyzeRequest) -> AnalyzeResponse:
+    if not PROJECT_CUES.search(request.raw_text):
+        raise HTTPException(
+            status_code=422,
+            detail="This doesn't look like a project request. Paste the client's actual message.",
+        )
     return analyze(request.raw_text, force_fallback=request.force_fallback)
 
 

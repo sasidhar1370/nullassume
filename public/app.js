@@ -1278,6 +1278,37 @@
     });
     lines.push("");
 
+    const responseItems = Array.isArray(state.compiledResponse.items)
+      ? state.compiledResponse.items
+      : [];
+    const confirmedItems = responseItems.filter((item) => item.status === "Confirmed");
+    lines.push("## Confirmed (with source quotes)", "");
+    confirmedItems.forEach((item) => {
+      lines.push(`- ${item.title} — "${item.exact_quote || ""}"`);
+    });
+    if (confirmedItems.length === 0) lines.push("_None verified._");
+    lines.push("");
+
+    const unclearItems = responseItems.filter((item) => item.status === "Unclear");
+    lines.push("## Unclear wording", "");
+    unclearItems.forEach((item) => {
+      lines.push(`- ${item.title}${item.exact_quote ? ` — "${item.exact_quote}"` : ""}`);
+    });
+    if (unclearItems.length === 0) lines.push("_None flagged._");
+    lines.push("");
+
+    const missingItems = responseItems.filter((item) => item.status === "Missing");
+    lines.push("## Missing decisions (To be confirmed)", "");
+    missingItems.forEach((item) => lines.push(`- ${item.title}`));
+    if (missingItems.length === 0) lines.push("_None._");
+    lines.push("");
+
+    lines.push("## Original request", "");
+    String(state.compiledResponse.original_text || "")
+      .split(/\r\n|\n|\r/)
+      .forEach((line) => lines.push(`> ${line}`));
+    lines.push("");
+
     const selectedQuestions = state.workingState.questions.filter(
       (q) => q.selected && q.question.trim().length > 0
     );
