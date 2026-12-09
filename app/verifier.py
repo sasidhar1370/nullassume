@@ -137,6 +137,31 @@ def _item_has_conflicting_budget(item: ExtractedItem, raw_text: str) -> bool:
     return False
 
 
+def _source_budget_amounts(raw_text: str) -> set[tuple[str, float]]:
+    """Collect distinct, non-negated currency amounts from the full source text."""
+    currency_aliases = {
+        "₹": "INR", "rs": "INR", "rs.": "INR", "inr": "INR",
+        "$": "USD", "usd": "USD", "€": "EUR", "eur": "EUR",
+        "£": "GBP", "gbp": "GBP",
+    }
+    amounts: set[tuple[str, float]] = set()
+    for match in _CURRENCY_AMOUNT.finditer(raw_text):
+        if is_negated_span(raw_text, match.start(), match.end()):
+            continue
+        # Avoid interpreting a currency-like prefix on an ISO date as a budget.
+        if re.match(r"-\d{2}-\d{2}\b", raw_text[match.end():]):
+            continue
+        currency_match = re.match(r"\s*(₹|\$|€|£|INR|USD|EUR|GBP|Rs\.?)", match.group(), re.I)
+        number_match = re.search(r"\d[\d,]*(?:\.\d+)?\s*[kK]?", match.group())
+        if not currency_match or not number_match:
+            continue
+        number = number_match.group().replace(",", "").strip().lower()
+        value = float(number[:-1]) * 1000 if number.endswith("k") else float(number)
+        currency = currency_aliases.get(currency_match.group(1).lower(), currency_match.group(1).upper())
+        amounts.add((currency, value))
+    return amounts
+
+
 def _is_redundant_launch_question(question: str) -> bool:
     return bool(re.search(r"\b(?:specific target launch date|target launch date or milestone deadline|target launch date,? and (?:are there )?milestone dates?)\b", question, re.I))
 
@@ -218,6 +243,8 @@ def _question_topic(value: str) -> str | None:
             "design elements", "clean look", "aesthetic", "look",
             "modern", "simple", "clean", "sleek", "world class", "examples or references",
             "design references", "style guidelines",
+            "examples of websites", "website examples", "look and feel", "design examples",
+            "consider professional",
         )),
     )
     exact_word_terms = {"look", "clean", "modern", "simple", "asap"}
@@ -625,10 +652,13 @@ def verify_candidates(
             numeric_budget_values.add(float(value[:-1]) * 1000 if value.endswith("k") else float(value))
     has_free_budget = bool(re.search(r"\b(free|zero budget|no budget)\b", raw_text, re.I))
     conflicted_budget_items = [item for item in budget_items if _item_has_conflicting_budget(item, raw_text)]
-    budget_conflict = bool(conflicted_budget_items) or len(numeric_budget_values) >= 2 or (bool(numeric_budget_values) and has_free_budget)
+    source_budget_conflict = bool(budget_items) and len(_source_budget_amounts(raw_text)) >= 2
+    budget_conflict = (bool(conflicted_budget_items) or source_budget_conflict or
+                       len(numeric_budget_values) >= 2 or (bool(numeric_budget_values) and has_free_budget))
     if budget_conflict:
         for index, item in enumerate(verified):
-            if item in budget_items and (item in conflicted_budget_items or len(numeric_budget_values) >= 2 or has_free_budget):
+            if item in budget_items and (item in conflicted_budget_items or source_budget_conflict or
+                                         len(numeric_budget_values) >= 2 or has_free_budget):
                 verified[index] = item.model_copy(update={
                     "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
                     "verification_notes": [*item.verification_notes,
@@ -678,6 +708,13 @@ def verify_candidates(
     compiled_questions = _candidate_questions(questions, verified, raw_text=raw_text)
     if budget_conflict:
         compiled_questions = _prioritize_budget_conflict_question(compiled_questions, verified)
+    kickoff_ready = not any(item.status in {"Unclear", "Missing"} for item in verified)
+    if kickoff_ready:
+        compiled_questions = [
+            question.model_copy(update={"priority": "Clarifier"})
+            if question.priority == "Blocker" else question
+            for question in compiled_questions
+        ]
     stats = VerificationStats(
         total_candidates=len(verified),
         confirmed_count=sum(i.status == "Confirmed" for i in verified),

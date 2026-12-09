@@ -881,3 +881,60 @@ def test_empty_questions_are_filtered_and_scope_counter_matches_review_badges():
     response = run(raw, [make_item(quote="Build a website", summary="Build a website with mobile responsive layouts")], supplied)
     assert all(question.question.strip() for question in response.client_questions)
     assert response.verification_stats.claim_scope_flagged == sum(item.needs_human_review for item in response.items)
+
+
+def test_bakery_examples_of_websites_question_deduplicates_with_visual_style_question():
+    raw = "We need a bakery website. Could you share examples of websites you consider professional?"
+    questions = [
+        ClientQuestion(
+            id="q-examples", priority="Clarifier",
+            question="Could you share examples of websites you consider professional?",
+            reason="Visual direction is not specified.",
+        ),
+        ClientQuestion(
+            id="q-style", priority="Clarifier",
+            question="What visual style or 2–3 reference websites best match the look you want?",
+            reason="Visual direction is not specified.",
+        ),
+    ]
+    response = run(raw, questions=questions)
+    visual_questions = [question for question in response.client_questions
+                        if question.question == questions[0].question or question.question == questions[1].question]
+    assert len(visual_questions) == 1
+
+
+def test_source_wide_distinct_budget_amount_downgrades_confirmed_budget_item():
+    raw = "Budget is ₹5,000 for the initial scope, around ₹25,000 max after review."
+    response = run(raw, [make_item(
+        quote="Budget is ₹5,000", category="constraint", title="Project budget",
+        summary="The project budget is ₹5,000.",
+    )])
+    budget = next(item for item in response.items if item.category == "constraint" and "budget" in item.title.lower())
+    assert budget.status == "Unclear"
+    assert budget.provenance == "To be confirmed"
+    assert "Contradiction Guard: multiple conflicting budget figures detected" in budget.verification_notes
+    section = next(field for field in response.brief_sections if field.key == "constraints")
+    assert section.value == "To be confirmed"
+
+
+def test_ready_brief_downgrades_remaining_blocker_questions_to_clarifiers():
+    raw = (
+        "Static portfolio website, 3 pages (Home, Work, Contact), client supplies all content, "
+        "launch June 10, deploy to Vercel, acceptance criteria agreed."
+    )
+    items = [
+        make_item(quote="portfolio website", title="Portfolio website", summary="Static portfolio website", category="deliverable"),
+        make_item(quote="3 pages (Home, Work, Contact)", title="Page list", summary="3 pages named Home, Work, Contact", category="deliverable", item_id="pages"),
+        make_item(quote="client supplies all content", title="Content", summary="Client supplies all content", category="responsibility", item_id="content"),
+        make_item(quote="June 10", title="Launch date", summary="Launch June 10", category="date", item_id="date"),
+        make_item(quote="deploy to Vercel", title="Deployment", summary="Deploy to Vercel", category="feature", item_id="deploy"),
+        make_item(quote="acceptance criteria", title="Acceptance", summary="Acceptance criteria agreed", category="responsibility", item_id="accept"),
+    ]
+    blocker = ClientQuestion(
+        id="q-blocker", priority="Blocker", question="Please confirm the final approver.",
+        reason="Approval ownership.",
+    )
+    response = run(raw, items, [blocker])
+    assert response.verification_stats.unclear_count == 0
+    assert response.verification_stats.missing_count == 0
+    assert not any(question.priority == "Blocker" for question in response.client_questions)
