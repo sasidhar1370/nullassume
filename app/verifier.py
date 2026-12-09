@@ -299,7 +299,7 @@ def _rule_is_settled(rule: dict, raw_text: str, confirmed_items: list[ExtractedI
     if rule["key"] == "scope_pages":
         page_pattern = rule["required"][0]
         for match in page_pattern.finditer(raw_text):
-            nearby = raw_text[max(0, match.start() - 25):min(len(raw_text), match.end() + 25)]
+            nearby = clause_window(raw_text, match.start(), match.end())
             if not is_negated_match(raw_text, match) and not find_count_hedges(nearby):
                 return True
         return False
@@ -439,7 +439,7 @@ def _candidate_questions(
             related_id: str | None = item.id
             if "unclear wording" in title:
                 term = title.split(":", 1)[-1].strip()
-                if term in {"asap", "quickly", "soon", "next month", "fast", "urgent"}:
+                if term in {"asap", "quickly", "soon", "next month", "fast", "urgent", "a couple of weeks", "a few weeks", "a few days"}:
                     question = "What specific target launch date or milestone deadline are you aiming for?"
                 elif term in {"affordable", "cheap", "budget-friendly", "reasonable"}:
                     question = "What budget range have you allocated for this project?"
@@ -459,7 +459,7 @@ def _candidate_questions(
                     question = "What budget range have you allocated for this project?"
                 elif item.category in ("deliverable", "feature"):
                     if has_explicit_pages:
-                        if any(term in {"asap", "quickly", "soon", "next month", "fast", "urgent"} for term in vague_hits):
+                        if any(term in {"asap", "quickly", "soon", "next month", "fast", "urgent", "a couple of weeks", "a few weeks", "a few days"} for term in vague_hits):
                             question = "What specific target launch date or milestone deadline are you aiming for?"
                         elif any(term in {"affordable", "cheap", "budget-friendly", "reasonable"} for term in vague_hits):
                             question = "What budget range have you allocated for this project?"
@@ -669,8 +669,8 @@ def verify_candidates(
             if any(item.span_start is not None and match.start() < item.span_end and item.span_start < match.end()
                    for item in verified):
                 continue
-            category = "constraint" if label.lower() in {"affordable", "cheap"} else (
-                "date" if label.lower() in {"asap", "quickly", "soon", "fast"} else "feature"
+            category = "constraint" if label.lower() in {"affordable", "cheap", "reasonable"} else (
+                "date" if label.lower() in {"asap", "quickly", "soon", "fast", "a couple of weeks", "a few weeks", "a few days"} else "feature"
             )
             verified.append(ExtractedItem(
                 id=f"item-{len(verified) + 1}", category=category,

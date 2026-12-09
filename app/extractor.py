@@ -130,7 +130,7 @@ def analyze_with_gemini(raw_text: str):
     for index, (attempt_model, api_key) in enumerate(attempt_chain):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            return analyze_with_fallback(raw_text, "Gemini request deadline reached (TimeoutError)")
+            return analyze_with_fallback(raw_text, "AI request timed out; compiled using deterministic Python rules.")
         model_timeout_cap = 14.0 if attempt_model == model_name else 12.0
         attempt_timeout = min(timeout_seconds, model_timeout_cap, remaining)
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="briefready-gemini")

@@ -977,114 +977,6 @@ def test_prompt_injection_discards_supplied_questions():
     )]
     response = run(raw, questions=supplied)
     assert not any("invented payment gateway" in question.question.lower() for question in response.client_questions)
-
-
-def test_count_hedges_are_clause_bounded_and_ignore_non_digit_items():
-    raw_cross_sentence = "Budget is around ₹50,000. We need 5 pages."
-    for response in (
-        run(raw_cross_sentence, [make_item(quote="5 pages", category="deliverable", title="Page count", summary="5 pages")]),
-        analyze_with_fallback(raw_cross_sentence),
-    ):
-        pages = next(item for item in response.items if item.exact_quote == "5 pages")
-        assert pages.status == "Confirmed"
-        assert pages.provenance == "Client Confirmed"
-
-    raw_admin = "We need an admin panel, around ₹25,000 max."
-    resp_admin = run(raw_admin, [make_item(quote="admin panel", category="feature", title="Admin panel", summary="Admin panel")])
-    admin = next(item for item in resp_admin.items if item.exact_quote == "admin panel")
-    assert admin.status == "Confirmed"
-    assert admin.provenance == "Client Confirmed"
-
-
-def test_gluten_free_does_not_trigger_false_free_budget_conflict():
-    raw = "Build a bakery website with gluten-free cakes. Budget is ₹20,000."
-    for response in (
-        run(raw, [make_item(quote="₹20,000", category="constraint", title="Budget", summary="Budget is ₹20,000")]),
-        analyze_with_fallback(raw),
-    ):
-        budget = next(item for item in response.items if item.exact_quote == "₹20,000")
-        assert budget.status == "Confirmed"
-        assert budget.provenance == "Client Confirmed"
-        assert not any("Contradiction Guard:" in note for note in budget.verification_notes)
-
-
-def test_comma_positive_clause_resets_negation_for_bakery_and_online_ordering():
-    raw = "We don't have a logo yet, we need a bakery website with online ordering."
-    items = [
-        make_item(quote="bakery website", category="deliverable", title="Bakery website", summary="Bakery website", item_id="bakery"),
-        make_item(quote="online ordering", category="feature", title="Online ordering", summary="Online ordering", item_id="ordering"),
-    ]
-    for response in (run(raw, items), analyze_with_fallback(raw)):
-        bakery = next(item for item in response.items if item.exact_quote == "bakery website")
-        ordering = next(item for item in response.items if item.exact_quote == "online ordering")
-        assert bakery.status == "Confirmed"
-        assert ordering.status == "Confirmed"
-        assert any(
-            item.status == "Missing" and "Dependency Rule: commerce_flow" in item.verification_notes
-            for item in response.items
-        )
-
-
-def test_conditional_christmas_date_downgrades_to_unclear_and_keeps_deadline_missing():
-    raw = "Launch before Christmas if possible. Build a website."
-    response = run(raw, [
-        make_item(quote="Launch before Christmas", category="date", title="Target launch", summary="Launch before Christmas"),
-    ])
-    date_item = next(item for item in response.items if item.exact_quote == "Launch before Christmas")
-    assert date_item.status == "Unclear"
-    assert date_item.provenance == "To be confirmed"
-    assert any("Vagueness Override:" in note for note in date_item.verification_notes)
-    assert any(
-        item.status == "Missing" and "Dependency Rule: concrete_deadline" in item.verification_notes
-        for item in response.items
-    )
-
-
-@pytest.mark.parametrize(
-    "raw",
-    [
-        "Create a personal blog with dark mode",
-        "Need a photography portfolio",
-    ],
-)
-def test_project_cues_accept_blog_and_portfolio_requests(raw):
-    response = client.post("/api/analyze", json={"raw_text": raw, "force_fallback": True})
-    assert response.status_code == 200
-
-
-def test_markdown_fenced_json_parses_and_malformed_json_fails_over(monkeypatch):
-    valid_fenced = (
-        '```json\n'
-        '{"items":[{"category":"deliverable","title":"Website",'
-        '"summary":"Build a studio website","status":"Confirmed",'
-        '"exact_quote":"studio website"}],"client_questions":[]}\n'
-        '```'
-    )
-    seen_models = []
-
-    class Interactions:
-        def create(self, **kwargs):
-            seen_models.append(kwargs["model"])
-            if kwargs["model"] == "primary-model":
-                return types.SimpleNamespace(output_text="not valid json {{{")
-            return types.SimpleNamespace(output_text=valid_fenced)
-
-    class FakeClient:
-        def __init__(self, **kwargs):
-            self.interactions = Interactions()
-
-    monkeypatch.setattr(extractor, "get_api_keys", lambda: ["key"])
-    monkeypatch.setattr(extractor, "gemini_model_name", lambda: "primary-model")
-    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "backup-model")
-    fake_google = types.ModuleType("google")
-    fake_google.genai = types.SimpleNamespace(Client=FakeClient)
-    monkeypatch.setitem(sys.modules, "google", fake_google)
-
-    response = extractor.analyze_with_gemini("Please build a studio website for us.")
-    assert seen_models == ["primary-model", "backup-model"]
-    assert response.mode == "gemini_verified"
-    assert response.model_used == "backup-model"
-    assert any(item.status == "Confirmed" and item.exact_quote == "studio website" for item in response.items)
     assert any("pages" in question.question.lower() or "copy" in question.question.lower()
                for question in response.client_questions)
 
@@ -1202,6 +1094,10 @@ def test_count_hedges_are_clause_bounded_and_ignore_non_digit_items():
         pages = next(item for item in response.items if item.exact_quote == "5 pages")
         assert pages.status == "Confirmed"
         assert pages.provenance == "Client Confirmed"
+        assert not any(
+            item.status == "Missing" and "Dependency Rule: scope_pages" in item.verification_notes
+            for item in response.items
+        )
 
     raw_admin = "We need an admin panel, around ₹25,000 max."
     resp_admin = run(raw_admin, [make_item(quote="admin panel", category="feature", title="Admin panel", summary="Admin panel")])
@@ -1299,3 +1195,10 @@ def test_markdown_fenced_json_parses_and_malformed_json_fails_over(monkeypatch):
     assert response.mode == "gemini_verified"
     assert response.model_used == "backup-model"
     assert any(item.status == "Confirmed" and item.exact_quote == "studio website" for item in response.items)
+
+
+def test_couple_of_weeks_asks_target_launch_date_not_visual_style():
+    response = analyze_with_fallback("We need a website in a couple of weeks.")
+    questions = [q.question.lower() for q in response.client_questions]
+    assert any("target launch date" in q for q in questions)
+    assert not any("visual style" in q for q in questions)

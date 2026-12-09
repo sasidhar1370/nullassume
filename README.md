@@ -45,7 +45,7 @@ cd nullassume
 python -m venv .venv
 ```
 
-Activate the environment (`.venv\\Scripts\\Activate.ps1` in PowerShell, or `source .venv/bin/activate` on macOS/Linux), then install and configure:
+Activate the environment (`.venv\Scripts\Activate.ps1` in PowerShell, or `source .venv/bin/activate` on macOS/Linux), then install and configure:
 
 ```bash
 pip install -r requirements.txt
