@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from app.rules import VAGUE_TERMS, find_count_hedges, is_negated_match
+from app.rules import VAGUE_TERMS, clause_window, find_count_hedges, is_negated_match
 from app.schemas import ExtractedItem
 from app.verifier import verify_candidates
 
@@ -15,7 +15,7 @@ _MONTH_DATE = re.compile(
     re.I,
 )
 _BUDGET = re.compile(
-    r"(?:₹\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|Rs\.?\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|INR\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|\$\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?)",
+    r"(?:(?:₹|€|£|\$)\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?|\b(?:Rs\.?|INR|USD|EUR|GBP)\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*[kK])?)",
     re.I,
 )
 _DELIVERABLE_PHRASES = (
@@ -78,7 +78,7 @@ def _item(category: str, title: str, summary: str, status: str, quote: str, star
     return ExtractedItem(
         id="pending", category=category, title=title, summary=summary, status=status,
         exact_quote=quote, span_start=start, span_end=end,
-        needs_human_review=status != "Confirmed",
+        needs_human_review=False,
         provenance="Client Confirmed" if status == "Confirmed" else "To be confirmed",
     )
 
@@ -134,7 +134,7 @@ def analyze_with_fallback(raw_text: str, reason: str = "Gemini is not configured
 
     for match in _PAGE_COUNT.finditer(raw_text):
         quote, end = _clean_span(raw_text, match.start(), match.end())
-        nearby = raw_text[max(0, match.start() - 25):min(len(raw_text), match.end() + 25)]
+        nearby = clause_window(raw_text, match.start(), end)
         hedges = find_count_hedges(nearby)
         candidate = _item(
             "deliverable", "Explicit page count", f"The brief specifies {quote}.",

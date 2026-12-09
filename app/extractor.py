@@ -83,6 +83,14 @@ def _is_schema_api_error(exc: Exception) -> bool:
     ))
 
 
+def _strip_json_fences(text: str) -> str:
+    cleaned = text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned, flags=re.I)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return cleaned.strip()
+
+
 def _payload_to_candidates(payload: LLMExtractionPayload) -> tuple[list[ExtractedItem], list[ClientQuestion]]:
     items = []
     for index, item in enumerate(payload.items, 1):
@@ -201,12 +209,14 @@ def analyze_with_gemini(raw_text: str):
                 output_text = getattr(interaction, "text", None)
             if not isinstance(output_text, str):
                 raise ValueError("Gemini response did not contain output_text")
-            payload = LLMExtractionPayload.model_validate_json(output_text)
+            payload = LLMExtractionPayload.model_validate_json(_strip_json_fences(output_text))
             candidates, questions = _payload_to_candidates(payload)
             return verify_candidates(
                 raw_text, candidates, questions, mode="gemini_verified", model_used=attempt_model,
             )
         except Exception as exc:
+            if index + 1 < len(attempt_chain) and time.monotonic() < deadline:
+                continue
             return analyze_with_fallback(raw_text, "AI response was unavailable; compiled using deterministic Python rules.")
     return analyze_with_fallback(
         raw_text,

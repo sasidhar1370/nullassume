@@ -355,6 +355,27 @@
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || parsed.version !== 1) return null;
+      const resp =
+        parsed.compiledResponse && typeof parsed.compiledResponse === "object"
+          ? parsed.compiledResponse
+          : null;
+      if (!resp) {
+        parsed.compiledResponse = null;
+        parsed.workingState = null;
+        return parsed;
+      }
+      const ws = parsed.workingState;
+      const validShape =
+        ws &&
+        typeof ws === "object" &&
+        Array.isArray(ws.briefSections) &&
+        Array.isArray(ws.checklist) &&
+        Array.isArray(ws.questions);
+      const matchesCompiled =
+        validShape && ws.compiledText === (resp.original_text || "");
+      if (!validShape || !matchesCompiled) {
+        parsed.workingState = buildWorkingStateFromResponse(resp);
+      }
       return parsed;
     } catch (_) {
       return null;
@@ -409,7 +430,7 @@
       const sourceText = (state.compiledResponse.original_text || state.rawText || "").trim();
       const singleLine = sourceText.replace(/\s+/g, " ");
       els.collapsedPreview.textContent = singleLine;
-      els.collapsedCharCount.textContent = `${sourceText.length.toLocaleString()} chars`;
+      els.collapsedCharCount.textContent = `${Array.from(sourceText).length.toLocaleString()} chars`;
 
       if (state.compiledResponse.mode === "gemini_verified") {
         els.collapsedModeBadge.className = "status-pill status-gemini";
@@ -484,6 +505,7 @@
     }));
 
     return {
+      compiledText: resp.original_text || "",
       briefSections,
       checklist,
       questions,
@@ -611,7 +633,7 @@
       ? state.workingState.questions.length
       : (resp.client_questions || []).length;
 
-    if (missing === 0 && unclear === 0) {
+    if (confirmed > 0 && missing === 0 && unclear === 0) {
       els.readinessVerdictBadge.className = "verdict-badge is-ready";
       els.readinessVerdictBadge.textContent = "Ready for Client Sign-Off";
     } else if (missing > 0) {
@@ -1414,7 +1436,7 @@
 
     const controller = typeof AbortController === "function" ? new AbortController() : null;
     const timeoutId = controller
-      ? window.setTimeout(() => controller.abort(), 55000)
+      ? window.setTimeout(() => controller.abort(), 50000)
       : null;
 
     setLoading(true);
@@ -1583,7 +1605,11 @@
 
     els.copyBriefBtn.addEventListener("click", async () => {
       const md = formatFullBriefMarkdown();
-      await copyText(md);
+      const ok = await copyText(md);
+      if (!ok) {
+        showToast("Clipboard copy failed — please copy manually");
+        return;
+      }
       flashButtonCopied(
         els.copyBriefBtn,
         "Copy Full Brief (MD)",
@@ -1606,7 +1632,11 @@
         return;
       }
       const txt = formatClientQuestionsText();
-      await copyText(txt);
+      const ok = await copyText(txt);
+      if (!ok) {
+        showToast("Clipboard copy failed — please copy manually");
+        return;
+      }
       const toastMsg =
         selectedCount === 1
           ? "Copied 1 client question"

@@ -7,7 +7,7 @@ from typing import Literal
 
 from app.rules import (
     CLAIM_SCOPE_TERMS, DEPENDENCY_RULES, VAGUE_TERMS,
-    find_count_hedges, has_unnegated_match, is_negated_inclusive, is_negated_match, is_negated_span,
+    clause_window, find_count_hedges, has_unnegated_match, is_negated_inclusive, is_negated_match, is_negated_span,
 )
 from app.schemas import AnalyzeResponse, BriefField, ClientQuestion, ChecklistItem, ExtractedItem, VerificationStats
 
@@ -58,10 +58,27 @@ _RESIDUAL_VAGUE_TERMS = tuple(
     (term, re.compile(rf"\b{re.escape(term)}\b", re.I))
     for term in ("ASAP", "quickly", "soon", "modern", "simple", "clean", "professional",
                  "affordable", "cheap", "user-friendly", "fast", "sleek", "world-class",
-                 "scalable", "seamless")
+                 "scalable", "seamless", "premium", "snappy", "easy to use", "reasonable",
+                 "a couple of weeks", "a few weeks", "a few days")
 )
 _CURRENCY_AMOUNT = re.compile(
     r"(?:₹|\$|€|£|\bINR\b|\bUSD\b|\bEUR\b|\bGBP\b|\bRs\.?\s*)\s*\d[\d,]*(?:\.\d+)?\s*[kK]?",
+    re.I,
+)
+_FREE_BUDGET_CLAIM = re.compile(
+    r"(?<!-)\b(?:for\s+free|be\s+free|free\s+(?:of\s+charge|project|website|site|app|work)|zero\s+budget|no\s+budget)\b",
+    re.I,
+)
+_CONCRETE_CALENDAR_DATE = re.compile(
+    r"\b(?:20\d{2}-\d{2}-\d{2}"
+    r"|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2}(?:st|nd|rd|th)?"
+    r"|\d{1,2}(?:st|nd|rd|th)?\s+(?:of\s+)?(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?))\b",
+    re.I,
+)
+_TENTATIVE_DATE_PHRASE = re.compile(
+    r"\b(?:if\s+possible|ideally|hopefully|tentative(?:ly)?|maybe|roughly|around"
+    r"|before\s+christmas|christmas|next\s+week|next\s+month|this\s+week"
+    r"|end\s+of\s+(?:the\s+)?(?:week|month|year)|sometime)\b",
     re.I,
 )
 _BUDGET_CONFLICT_NOTE = "Contradiction Guard: multiple conflicting budget figures detected"
@@ -600,10 +617,10 @@ def verify_candidates(
             # Negated requirements are exclusions, not unresolved scope claims.
             continue
 
-        if item.status == "Confirmed" and item.exact_quote:
+        if item.status == "Confirmed" and item.exact_quote and re.search(r"\d", item.exact_quote):
             count_hedges = find_count_hedges(item.exact_quote)
             if item.span_start is not None and item.span_end is not None:
-                nearby = raw_text[max(0, item.span_start - 25):min(len(raw_text), item.span_end + 25)]
+                nearby = clause_window(raw_text, item.span_start, item.span_end)
                 count_hedges.extend(term for term in find_count_hedges(nearby) if term not in count_hedges)
             if count_hedges:
                 item = item.model_copy(update={
@@ -612,6 +629,20 @@ def verify_candidates(
                         f"Vagueness Override: flagged ambiguous count qualifier(s): {', '.join(count_hedges)}"],
                 })
                 vague_downgraded += 1
+        if item.status == "Confirmed" and item.category == "date" and item.exact_quote:
+            if not _CONCRETE_CALENDAR_DATE.search(item.exact_quote):
+                tail = ""
+                if item.span_end is not None:
+                    raw_tail = raw_text[item.span_end:min(len(raw_text), item.span_end + 20)]
+                    tail = re.split(r"[.!?;:\n]", raw_tail, maxsplit=1)[0]
+                date_match = _TENTATIVE_DATE_PHRASE.search(f"{item.exact_quote} {tail}")
+                if date_match:
+                    item = item.model_copy(update={
+                        "status": "Unclear", "provenance": "To be confirmed", "needs_human_review": True,
+                        "verification_notes": [*item.verification_notes,
+                            f"Vagueness Override: flagged tentative or non-concrete date wording ({date_match.group(0)})"],
+                    })
+                    vague_downgraded += 1
         if item.status == "Confirmed" and item.exact_quote:
             vague = list(dict.fromkeys(find_vague_terms(item.exact_quote) + find_vague_terms(item.summary)))
             if vague:
@@ -647,7 +678,7 @@ def verify_candidates(
                 summary=f'The source uses "{match.group(0)}" without measurable criteria.',
                 status="Unclear", exact_quote=match.group(0), span_start=match.start(), span_end=match.end(),
                 verification_notes=["Residual Vague-Term Sweep: caught unextracted ambiguous wording"],
-                needs_human_review=True, provenance="To be confirmed",
+                needs_human_review=False, provenance="To be confirmed",
             ))
             vague_downgraded += 1
 
@@ -661,7 +692,7 @@ def verify_candidates(
         if value_match:
             value = value_match.group(0).replace(",", "").strip().lower()
             numeric_budget_values.add(float(value[:-1]) * 1000 if value.endswith("k") else float(value))
-    has_free_budget = bool(re.search(r"\b(free|zero budget|no budget)\b", raw_text, re.I))
+    has_free_budget = bool(_FREE_BUDGET_CLAIM.search(raw_text))
     conflicted_budget_items = [item for item in budget_items if _item_has_conflicting_budget(item, raw_text)]
     source_budget_conflict = bool(budget_items) and len(_source_budget_amounts(raw_text)) >= 2
     budget_conflict = (bool(conflicted_budget_items) or source_budget_conflict or
@@ -719,7 +750,10 @@ def verify_candidates(
     compiled_questions = _candidate_questions(questions, verified, raw_text=raw_text)
     if budget_conflict:
         compiled_questions = _prioritize_budget_conflict_question(compiled_questions, verified)
-    kickoff_ready = not any(item.status in {"Unclear", "Missing"} for item in verified)
+    kickoff_ready = (
+        any(item.status == "Confirmed" for item in verified)
+        and not any(item.status in {"Unclear", "Missing"} for item in verified)
+    )
     if kickoff_ready:
         compiled_questions = [
             question.model_copy(update={"priority": "Clarifier"})

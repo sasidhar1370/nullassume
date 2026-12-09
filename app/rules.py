@@ -31,7 +31,12 @@ CLAIM_SCOPE_LABELS = (
 )
 CLAIM_SCOPE_TERMS = tuple((label, _term_pattern(label)) for label in CLAIM_SCOPE_LABELS)
 
-_CLAUSE_BOUNDARY = re.compile(r"[.!?;:\n]+|\b(?:but|however|although)\b", re.I)
+_CLAUSE_BOUNDARY = re.compile(
+    r"[.!?;:\n]+|\b(?:but|however|although)\b"
+    r"|,\s*(?=(?:we|i|you|they|our\s+team|the\s+client)\s+(?:need|want|would\s+like|require|prefer|expect|will|are\s+looking)\b|(?:just\s+|please\s+)?(?:build|create|make|design|develop|include|add)\b)",
+    re.I,
+)
+_WINDOW_BOUNDARY = re.compile(r"(?<!\bapprox)(?<!\bRs)\.[.!?;:\n]*|[!?;:\n]+|(?<!\d),|,(?!\d)", re.I)
 _NEGATION_CUE = re.compile(
     r"\b(?:no|not|do\s+not|don['’]t|without|exclude|excluding|skip|no\s+need\s+for)\b",
     re.I,
@@ -84,6 +89,17 @@ def has_unnegated_match(text: str, pattern: re.Pattern[str]) -> bool:
     return any(not is_negated_match(text, match) for match in pattern.finditer(text))
 
 
+def clause_window(text: str, start: int, end: int, radius: int = 25) -> str:
+    """Return a bounded snippet around [start:end] within the same sentence/clause."""
+    left = max(0, start - radius)
+    for boundary in _WINDOW_BOUNDARY.finditer(text, left, start):
+        left = boundary.end()
+    right_limit = min(len(text), end + radius)
+    right_match = _WINDOW_BOUNDARY.search(text, end, right_limit)
+    right = right_match.start() if right_match else right_limit
+    return text[left:right]
+
+
 def find_count_hedges(text: str) -> list[str]:
     """Find approximation qualifiers attached to nearby numeric counts."""
     return [label for label, pattern in _COUNT_HEDGE_PATTERNS if pattern.search(text)]
@@ -134,7 +150,7 @@ DEPENDENCY_RULES = (
         "reason": "Online sales need a defined payment and fulfillment flow.",
         "trigger": re.compile(r"\b(order|ordering|e-?commerce|shop|store|cart|payment|bakery|checkout|sell)\b", re.I),
         "required": (
-            re.compile(r"\b(payment gateway|stripe|razorpay|paypal|square|authorize\.net|checkout\.com)\b", re.I),
+            re.compile(r"\b(payment gateway|stripe|razorpay|paypal|square|upi|authorize\.net|checkout\.com)\b", re.I),
             re.compile(r"\b(fulfillment|fulfilment|inventory|order flow|order management|pickup|delivery|orders? (?:are|will be|handled|processed|sent))\b", re.I),
         ),
     },
